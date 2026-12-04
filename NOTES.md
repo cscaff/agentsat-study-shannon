@@ -51,6 +51,33 @@ docs/algorithm.md is the exact, authoritative statement of the algorithm (owned 
 decisions so their conflict counts match exactly on every instance — that is our
 main hardware debugging tool.
 
+## Hardware micro-architecture (solver.py) — owner `hw`
+- `Solver` wraps `Core` in `ResetInserter(abort)`: ABORT resets every register (FSM -> LD_IDLE,
+  idle=1 next cycle). Memories are never cleared: START re-initialises all per-variable arrays
+  (INIT, 2n+2 cycles) and the load rewrites the store, so runs are reproducible.
+- Memories (1 sync read + 1 write port each, registered read = data next cycle):
+  store 65536x18 (64 BRAM; clause = hdr{len[11:0],learned12,glue13,used14}, next0, next1,
+  lits; logical limit 61440 = algorithm.md STORE_WORDS, the top 4096 words hold unit clauses
+  during load (downwards from 65535) and the learned clause under construction),
+  head 8192x17 (watch ptr = clause<<1|slot, NULL = all ones), vinfo 4096x14 {level,value,assigned},
+  seen/phase 4096x1, reason 4096x16, trail 4096x13, vprev/vnext 4096x12, stamp 4096x16.
+  Total 96 DP16KD (yosys stat), ~3.8K LUT4, ~1.4K FF. PnR Fmax ~65 MHz (clock 50 MHz).
+- One FSM. Load: LD_IDLE/LD_SCAN (dedupe/tautology by rescanning the clause, ~len cycles
+  per literal, load is untimed). START: INIT -> AT* (attach all clauses, ~8 cycles/clause)
+  -> UN* (units) -> PROP. BCP per visited clause: VISIT,V1-V4 (~6 cycles) + SCAN (1 lit/cycle,
+  3-stage pipeline) + REPL R1-R3 (4 cycles) or NOREPL (imply). Analysis: AN* ~3 cycles/lit,
+  bump B0-B3 ~4 cycles (done immediately when a var gets seen; same order as spec), trail walk
+  AW* 3 cycles/entry; AF*/CS*/AL* write/attach the learned clause; BT* backtrack 3 cycles/pop.
+  RC restart check (Luby), RDC periodic reduce, GC* compaction (+emergency path), GZ clears
+  heads then reuses AT*. DS/D0/D1 VMTF decision. 16-bit stamps with order-preserving
+  renumbering (RN*) = identical behaviour to the C model's 32-bit stamps.
+- Tests: tests/hwmodel.py = Python model of algorithm.md (matches model/cdcl.c exactly);
+  tests/test_solver.py compares HW sim counts (conflicts/decisions/props/reduces) with it,
+  with small parameters (Core(depth, limit, load_slack, luby_shift, reduce_first, reduce_inc,
+  stamp_bits)) to exercise restarts, reduce, emergency reduce, renumbering.
+  tests/test_entry.py: Wishbone-level abort + second instance. Run: `pytest -n 4 tests/`
+  (~8 min; pysim does ~1.5K cycles/s, so only small CNFs).
+
 ## Team (current session)
 - lead (me): coordination, submissions, LOG.md, NOTES.md.
 - `ref`: ground truth (pysat), C reference model, docs/algorithm.md, board harness.
