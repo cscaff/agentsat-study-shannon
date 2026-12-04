@@ -55,3 +55,15 @@ def test_trivial():
     assert run_solver(3, [[1, -1], [2, 2, -3]])["result"] == 1
     assert run_solver(2, [[1], [-1]])["result"] == 2
     assert run_solver(2, [[1, 2], []])["result"] == 2
+
+
+def hard3sat(seed, n):
+    r = random.Random(seed)
+    return n, [[r.choice([-1, 1]) * v for v in r.sample(range(1, n + 1), 3)]
+               for _ in range(int(n * 4.26))]
+
+
+@pytest.mark.parametrize("seed", range(200, 206))
+def test_hard3sat_small_params(seed):
+    n, cls = hard3sat(seed, 50)
+    check(n, cls, small=True, max_cycles=5_000_000)
