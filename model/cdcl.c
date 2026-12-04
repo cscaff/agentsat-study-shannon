@@ -16,8 +16,8 @@
 typedef uint32_t u32; typedef uint64_t u64;
 
 static int LUBY_UNIT = 256, REDUCE_FIRST = 2000, REDUCE_INC = 300, POLICY = 2, MINIMIZE = 0;
-static u32 STORE_WORDS = 65536, RESERVE = 0, LOAD_SLACK = 1024;
-static int MAX_VARS = 4095;
+static u32 STORE_WORDS = 61440, RESERVE = 0, LOAD_SLACK = 1024;
+static int MAX_VARS = 4092;
 static int trace = 0;
 static u64 conflict_cap = ~0ull, cycle_cap = ~0ull;
 
