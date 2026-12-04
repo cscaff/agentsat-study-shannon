@@ -16,7 +16,7 @@
 typedef uint32_t u32; typedef uint64_t u64;
 
 static int LUBY_UNIT = 256, REDUCE_FIRST = 2000, REDUCE_INC = 300, POLICY = 0, MINIMIZE = 0;
-static u32 STORE_WORDS = 65536, RESERVE = 8192;
+static u32 STORE_WORDS = 65536, RESERVE = 0, LOAD_SLACK = 1024;
 static int MAX_VARS = 4095;
 static int trace = 0;
 static u64 conflict_cap = ~0ull, cycle_cap = ~0ull;
@@ -40,7 +40,7 @@ static int *orig; static long orign;
 /* ---- stats / cost model ---- */
 static u64 s_conf, s_dec, s_prop, s_visit, s_keep, s_scan, s_move, s_imply, s_learnlits,
            s_anaclauses, s_analits, s_trailwalk, s_bumps, s_unassign, s_pickwalk, s_reduces,
-           s_reduce_words, s_reduce_lits, s_restarts, s_minimized, s_dequeue;
+           s_reduce_words, s_reduce_lits, s_restarts, s_minimized, s_dequeue, s_emerg;
 static u64 cyc;
 
 #define HDR(c) st[(c)]
@@ -216,7 +216,10 @@ static void reduce(void) {
         int keep;
         if (learned) {
             if (POLICY == 0) keep = !sat && (GLUE(src) || USED(src) || i >= n / 2);
-            else /* policy 1: glue or newest half */ keep = !sat && (GLUE(src) || i >= n / 2);
+            else if (POLICY == 1) keep = !sat && (GLUE(src) || i >= n / 2);
+            else if (POLICY == 2) keep = !sat && ((GLUE(src) && USED(src)) || i >= n / 2);
+            else if (POLICY == 4) keep = !sat && i >= n / 2;
+            else /* 3 */ keep = !sat && (GLUE(src) || (USED(src) && i >= n / 4) || i >= n / 2);
             i++;
         } else keep = !sat;
         if (keep) {
@@ -327,7 +330,7 @@ int main(int argc, char **argv) {
             if (taut) continue;
             if (L == 0) { empty = 1; continue; }
             if (L == 1) { units[nunits++] = cl[0]; continue; }
-            if (top + L + 3 > STORE_WORDS - RESERVE) { result = 3; info = 1; goto done; }
+            if (top + L + 3 > STORE_WORDS - LOAD_SLACK) { result = 3; info = 1; goto done; }
             u32 c = top; st[c] = L; for (int k = 0; k < L; k++) LIT(c, k) = cl[k];
             top += L + 3;
             push_watch(c, 0, cl[0]); push_watch(c, 1, cl[1]);
@@ -357,13 +360,18 @@ int main(int argc, char **argv) {
                 backtrack(bt_level);
                 if (outn == 1) assign(out[0], 0, NIL);
                 else {
-                    if (top + outn + 3 > STORE_WORDS) { result = 0; info = 2; break; }
+                    int emergency = 0;
+                    if (top + outn + 3 > STORE_WORDS) {     /* store full: reduce now */
+                        backtrack(0); reduce(); s_emerg++; emergency = 1;
+                        learned_since_reduce = 0; reduce_limit += REDUCE_INC;
+                        if (top + outn + 3 > STORE_WORDS) { result = 0; info = 2; break; }
+                    }
                     u32 c = top; st[c] = outn | (1u << 12) | ((u32)glue_flag << 13);
                     for (int k = 0; k < outn; k++) LIT(c, k) = out[k];
                     top += outn + 3; n_learned++;
                     push_watch(c, 0, out[0]); push_watch(c, 1, out[1]);
                     learned_since_reduce++;
-                    assign(out[0], bt_level, c);
+                    if (!emergency) assign(out[0], bt_level, c);
                 }
                 s_conf++; restart_count++;
                 if (trace) printf("k %llu %d %d %d %08x\n", (unsigned long long)s_conf,
@@ -377,7 +385,7 @@ int main(int argc, char **argv) {
                 if ((lu & (0 - lu)) == lv) { lu++; lv = 1; } else lv *= 2;
                 restart_limit = lv * LUBY_UNIT;
             }
-            if (learned_since_reduce >= reduce_limit || top > STORE_WORDS - RESERVE) {
+            if (learned_since_reduce >= reduce_limit || (RESERVE && top > STORE_WORDS - RESERVE && learned_since_reduce > 0)) {
                 backtrack(0); reduce();
                 learned_since_reduce = 0; reduce_limit += REDUCE_INC;
             }
@@ -405,10 +413,10 @@ int main(int argc, char **argv) {
 done:
     cyc = cost();
     printf("res=%s info=%d conflicts=%llu decisions=%llu props=%llu visits=%llu scans=%llu moves=%llu "
-           "restarts=%llu reduces=%llu learnlits=%llu top=%u est_cycles=%llu est_s50=%.3f\n",
+           "restarts=%llu emerg=%llu reduces=%llu learnlits=%llu top=%u est_cycles=%llu est_s50=%.3f\n",
            res_name[result], info, (unsigned long long)s_conf, (unsigned long long)s_dec,
            (unsigned long long)s_prop, (unsigned long long)s_visit, (unsigned long long)s_scan,
-           (unsigned long long)s_move, (unsigned long long)s_restarts, (unsigned long long)s_reduces,
+           (unsigned long long)s_move, (unsigned long long)s_restarts, (unsigned long long)s_emerg, (unsigned long long)s_reduces,
            (unsigned long long)s_learnlits, top, (unsigned long long)cyc, cyc / 50e6);
     return 0;
 }

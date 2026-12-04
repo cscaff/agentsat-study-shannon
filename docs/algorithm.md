@@ -14,7 +14,7 @@ change v1 behaviour go to "v2 proposals" and are NOT part of v1.
 | MAX_VARS | 4095 | VAR_BITS = 12, variables 1..nvars |
 | STORE_WORDS | 65536 | clause store words, 16-bit pointers |
 | NIL | 0xFFFF | null clause pointer (no clause can start there: min size 5 words) |
-| RESERVE | 8192 | reduce is due when store_top > STORE_WORDS - RESERVE |
+| LOAD_SLACK | 1024 | originals must leave this many free words, else REJECTED |
 | LUBY_UNIT | 256 | restart interval = luby(i) * LUBY_UNIT conflicts |
 | REDUCE_FIRST | 2000 | learned clauses added before the first reduce |
 | REDUCE_INC | 300 | the limit grows by this after each reduce |
@@ -54,7 +54,7 @@ For each clause from the stream, in stream order:
 2. Empty clause (L=0 after step 1; only possible if NCLAUSES lists an empty clause) ->
    result UNSAT (after the stream is consumed).
 3. L = 1: remember the literal in a unit list (stream order); not stored.
-4. L >= 2: if `store_top + L + 3 > STORE_WORDS - RESERVE` -> REJECTED. Otherwise append it
+4. L >= 2: if `store_top + L + 3 > STORE_WORDS - LOAD_SLACK` -> REJECTED. Otherwise append it
    with header learned=0, glue=0, used=0, and push it on the watch lists: first
    `push(lit[0], slot 0)`, then `push(lit[1], slot 1)`.
 
@@ -82,14 +82,23 @@ loop:
                                             # also bumps (section 7)
      backtrack(B)                           # section 8
      if len(C) == 1: assign C[0] at level 0, reason NIL
-     else: c = store(C) (learned=1, glue = (LBD<=2), used=0, push lit0 slot0 then lit1 slot1);
-           learned_since_reduce += 1; assign C[0] at level B with reason c
+     else:
+        if store_top + len(C) + 3 > STORE_WORDS:          # emergency reduce
+           backtrack(0); reduce(); learned_since_reduce = 0; reduce_limit += REDUCE_INC
+           if store_top + len(C) + 3 > STORE_WORDS: return UNKNOWN (INFO = 2)
+           c = store(C); learned_since_reduce += 1        # NOT assigned: all its lits are
+                                                          # unassigned now (level 0 lits never
+                                                          # enter a learned clause)
+        else:
+           c = store(C); learned_since_reduce += 1; assign C[0] at level B with reason c
+        # store(C): append with learned=1, glue=(LBD<=2), used=0; push(C[0], slot 0) then
+        # push(C[1], slot 1)
      conflicts += 1; restart_count += 1
      continue
   # no conflict, propagation complete
   if restart_count >= restart_limit:
      backtrack(0); restart_count = 0; advance luby; restart_limit = v * LUBY_UNIT
-  if learned_since_reduce >= reduce_limit or store_top > STORE_WORDS - RESERVE:
+  if learned_since_reduce >= reduce_limit:
      backtrack(0); reduce()                 # section 9
      learned_since_reduce = 0; reduce_limit += REDUCE_INC
   v = pick_branch()                          # section 7
@@ -98,8 +107,10 @@ loop:
   assign (phase[v] ? +v : -v) at the new level, reason NIL
 ```
 
-If storing a learned clause would need `store_top + L + 3 > STORE_WORDS` -> give up:
-result UNKNOWN (INFO = 2). The RESERVE makes this practically unreachable.
+The emergency reduce happens right after backtrack(B); it is legal because level 0 was
+fully propagated before the first decision of the current search, so the section-9
+precondition holds. Note the order in the emergency case: backtrack(B) (bumps already
+done in analyze), then backtrack(0), reduce, store.
 
 Luby advance (Knuth's reluctant doubling): `if (u & -u) == v: u += 1; v = 1 else v = 2*v`.
 The sequence of v is 1,1,2,1,1,2,4,1,1,2,1,1,2,4,8,...; the first interval uses v=1.
@@ -225,7 +236,7 @@ reduce():
   for each clause c in address order (src = 0 .. store_top):
      sat = any literal of c is TRUE          # all assignments are level 0 here
      if learned(c):
-        keep = not sat and (glue(c) or used(c) or i >= n/2)   # n/2 rounded down
+        keep = not sat and ((glue(c) and used(c)) or i >= n/2)   # n/2 rounded down
         i += 1
      else:
         keep = not sat
@@ -241,8 +252,8 @@ The `used` bit is cleared on every kept clause. Original clauses satisfied at le
 deleted too. Reasons of level-0 variables are never read again (analysis skips level 0),
 so deleting them is safe.
 
-If after reduce `store_top > STORE_WORDS - RESERVE`, nothing special happens (the next
-check reduces again; the hard limit in section 4 gives UNKNOWN).
+So every reduce deletes at least the older half of the learned clauses, except glue
+clauses that were used (in analysis) since the previous reduce.
 
 ## 10. Results
 
@@ -253,7 +264,12 @@ check reduces again; the hard limit in section 4 gives UNKNOWN).
 
 ## Change log
 
-- (none yet)
+- 2026-12-04 (before hw implemented reduce): RESERVE removed (it could livelock: reduce
+  at every decision without freeing space). Load limit is now STORE_WORDS - LOAD_SLACK.
+  Reduce triggers: periodic (learned_since_reduce >= reduce_limit, at a no-conflict
+  point) and emergency (learned clause does not fit). Keep rule is now
+  `not sat and ((glue and used) or i >= n/2)` (was `glue or used or i >= n/2`, which
+  filled the store).
 
 ## v2 proposals
 
