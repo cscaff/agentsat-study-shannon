@@ -87,6 +87,7 @@ main hardware debugging tool.
 - `hw`: Amaranth implementation in solver.py (+ hw/*.py), simulation tests, synth/pnr.
 
 ## Next steps
-1. ground truth + C model (ref) / hardware skeleton + load + BCP (hw), in parallel.
-2. First correct CDCL on the board -> submission-1.
+1. DONE: submission-1 (c33e49c) entered 2026-12-04 17:28 as entry 1.
+2. hw: speed up BCP micro-architecture (same semantics, counts must still match), clock, BRAM.
+3. ref: v2 algorithm tuning in the C model (minimization, reduce policy, restarts).
 3. Then: tune policies in C, clock speed, area.
