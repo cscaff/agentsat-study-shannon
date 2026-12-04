@@ -86,8 +86,10 @@ main hardware debugging tool.
 - `ref`: ground truth (pysat), C reference model, docs/algorithm.md, board harness.
 - `hw`: Amaranth implementation in solver.py (+ hw/*.py), simulation tests, synth/pnr.
 
-## Next steps
-1. DONE: submission-1 (c33e49c) entered 2026-12-04 17:28 as entry 1.
-2. hw: speed up BCP micro-architecture (same semantics, counts must still match), clock, BRAM.
-3. ref: v2 algorithm tuning in the C model (minimization, reduce policy, restarts).
-3. Then: tune policies in C, clock speed, area.
+## Next steps (updated 2026-12-04 23:10)
+- Entry 4 (2b32ab1): rank 2, 12 solved, PAR-2 332.2, chip_share 0.151 (BRAM ~98 dominates).
+  Leader Team-Lovelace: 10 solved, share 0.085, score 374.7.
+- Priorities: (1) CDCL+SLS hybrid per docs/sls.md (+4 instances in the C model);
+  (2) cut chip_share (BRAM: clause store size vs instances lost — ref quantifies);
+  clock speed matters little now (all solved instances < 35 s).
+- Teammates tend to go idle waiting on background jobs: nudge them if budget stalls.
