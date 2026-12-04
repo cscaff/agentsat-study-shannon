@@ -19,6 +19,8 @@ class Model:
         self.reduce_first, self.reduce_inc = reduce_first, reduce_inc
         self.restart_base = restart_base
         self.reduces = 0
+        self.trace = False
+        self.emergs = 0
         self.result = None
         self.conflicts = self.decisions = self.props = 0
         # ---- load (dedupe, tautology, empty) ----
@@ -153,7 +155,7 @@ class Model:
                     continue
                 return c
             self.qhead += 1
-        return 0
+        return None
 
     def analyze(self, confl):
         st = self.store
@@ -227,6 +229,8 @@ class Model:
                 st[dst] &= ~USED
                 dst += ln + 3
             src += ln + 3
+        if self.trace:
+            print("R", self.top, dst, n, nl)
         self.top = dst
         self.nlearned = nl
         self.reduces += 1
@@ -272,7 +276,7 @@ class Model:
         lsr, rlimit = 0, self.reduce_first
         while True:
             confl = self.bcp()
-            if confl:
+            if confl is not None:
                 if self.dl == 0:
                     self.result = 2
                     return 2
@@ -283,6 +287,7 @@ class Model:
                     c = self.top
                     emerg = c + 3 + len(learned) > self.depth
                     if emerg:
+                        self.emergs += 1
                         self.backtrack(bj)
                         self.backtrack(0)
                         self.reduce()
@@ -308,6 +313,9 @@ class Model:
                 else:
                     self.backtrack(0)
                     self.assign(learned[0], 0)
+                if self.trace:
+                    u = learned[0]
+                    print("k", self.conflicts, -(u >> 1) if u & 1 else u >> 1, len(learned), bj)
                 if max_conflicts is not None and self.conflicts >= max_conflicts:
                     self.result = 0
                     return 0
@@ -333,6 +341,8 @@ class Model:
                 return 1
             self.search = v
             self.decisions += 1
+            if self.trace:
+                print("d", v if self.phase[v] else -v)
             self.dl += 1
             self.assign((v << 1) | (not self.phase[v]), 0)
 

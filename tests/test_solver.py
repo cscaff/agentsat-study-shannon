@@ -67,3 +67,23 @@ def hard3sat(seed, n):
 def test_hard3sat_small_params(seed):
     n, cls = hard3sat(seed, 50)
     check(n, cls, small=True, max_cycles=5_000_000)
+
+
+EMERG_HW = dict(depth=4096, limit=1300, load_slack=200, luby_shift=2, reduce_first=1000,
+                reduce_inc=2, stamp_bits=7)
+EMERG_MODEL = dict(store_words=1300, load_slack=200, restart_base=4, reduce_first=1000,
+                   reduce_inc=2)
+
+
+@pytest.mark.parametrize("seed", [301, 302, 305, 311])
+def test_emergency_reduce(seed):
+    n, cls = hard3sat(seed, 40)
+    out = run_solver(n, cls, params=EMERG_HW, max_cycles=5_000_000)
+    M = Model(n, cls, **EMERG_MODEL)
+    assert out["result"] == M.solve()
+    assert M.emergs > 0
+    got = (out["conflicts"], out["decisions"], out["props"], out["reduces"])
+    assert got == (M.conflicts, M.decisions, M.props, M.reduces)
+    if M.result == 1:
+        a = set(out["model"])
+        assert all(any(l in a for l in c) for c in cls)
