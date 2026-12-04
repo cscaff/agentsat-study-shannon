@@ -5,9 +5,9 @@ from simhelp import run_solver
 from hwmodel import Model
 
 # Small parameters so restarts, reduce and stamp renumbering happen in short runs.
-SMALL_HW = dict(depth=4096, reserve=1024, luby_shift=2, reduce_first=6, reduce_inc=2,
-                stamp_bits=7)
-SMALL_MODEL = dict(store_depth=4096, reserve=1024, restart_base=4, reduce_first=6,
+SMALL_HW = dict(depth=4096, limit=2048, load_slack=256, luby_shift=2, reduce_first=6,
+                reduce_inc=2, stamp_bits=7)
+SMALL_MODEL = dict(store_words=2048, load_slack=256, restart_base=4, reduce_first=6,
                    reduce_inc=2)
 
 

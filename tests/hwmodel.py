@@ -11,20 +11,19 @@ USED = 1 << 14
 
 
 class Model:
-    def __init__(self, nvars, clauses, store_depth=65536, reserve=8192, restart_base=256,
+    def __init__(self, nvars, clauses, store_words=61440, load_slack=1024, restart_base=256,
                  reduce_first=2000, reduce_inc=300):
         self.n = n = nvars
-        self.store = [0] * store_depth
-        self.depth = store_depth
-        self.reserve = reserve
+        self.store = [0] * (store_words + nvars + 4)
+        self.depth = store_words
         self.reduce_first, self.reduce_inc = reduce_first, reduce_inc
         self.restart_base = restart_base
         self.reduces = 0
         self.result = None
         self.conflicts = self.decisions = self.props = 0
         # ---- load (dedupe, tautology, empty) ----
-        top = 1
-        self.uw = 1     # words not counted by the spec's store_top (null word + units)
+        top = 0
+        self.units = []
         self.empty = False
         for cl in clauses:
             lits = []
@@ -41,14 +40,15 @@ class Model:
             if not lits:
                 self.empty = True
                 continue
-            self.store[top] = len(lits)
             if len(lits) == 1:
-                self.uw += 4
+                self.units.append(lits[0])
+                continue
+            self.store[top] = len(lits)
             for i, l in enumerate(lits):
                 self.store[top + 3 + i] = l
             top += 3 + len(lits)
         self.top = top
-        self.rejected = top - self.uw > store_depth - reserve
+        self.rejected = top > store_words - load_slack
 
     # value of literal: None unassigned, True/False
     def lval(self, lit):
@@ -66,12 +66,12 @@ class Model:
 
     def attach_all(self):
         n = self.n
-        self.head = [0] * (2 * n + 2)
-        c = 1
+        self.head = [-1] * (2 * n + 2)
+        c = 0
         st = self.store
         while c < self.top:
             ln = st[c] & LEN_MASK
-            if ln == 1:
+            if False:
                 lit = st[c + 3]
                 lv = self.lval(lit)
                 if lv is False:
@@ -118,7 +118,7 @@ class Model:
             f = self.trail[self.qhead] ^ 1
             prev = None
             cur = self.head[f]
-            while cur:
+            while cur != -1:
                 c, s = cur >> 1, cur & 1
                 nxt = st[c + 1 + s]
                 other = st[c + 3 + (1 - s)]
@@ -209,15 +209,15 @@ class Model:
         st = self.store
         n = self.nlearned
         i = 0
-        dst = 1
-        src = 1
+        dst = 0
+        src = 0
         nl = 0
         while src < self.top:
             h = st[src]
             ln = h & LEN_MASK
             sat = any(self.lit_true(st[src + 3 + k]) for k in range(ln))
             if h & LEARNED:
-                keep = not sat and bool((h & GLUE) or (h & USED) or i >= n // 2)
+                keep = not sat and bool(((h & GLUE) and (h & USED)) or i >= n // 2)
                 i += 1
                 nl += keep
             else:
@@ -228,7 +228,6 @@ class Model:
                 dst += ln + 3
             src += ln + 3
         self.top = dst
-        self.uw = 1
         self.nlearned = nl
         self.reduces += 1
         assert self.attach_all()
@@ -260,9 +259,14 @@ class Model:
         self.search = n
         self.stamp_ctr = n
         self.nlearned = 0
-        if not self.attach_all():
-            self.result = 2
-            return 2
+        self.attach_all()
+        for u in self.units:
+            lv = self.lval(u)
+            if lv is False:
+                self.result = 2
+                return 2
+            if lv is None:
+                self.assign(u, 0)
         lu, lv = 1, 1
         since = 0
         lsr, rlimit = 0, self.reduce_first
@@ -277,9 +281,17 @@ class Model:
                 learned, bj, lbd = self.analyze(confl)
                 if len(learned) > 1:
                     c = self.top
-                    if c + 3 + len(learned) > self.depth:
-                        self.result = 0
-                        return 0
+                    emerg = c + 3 + len(learned) > self.depth
+                    if emerg:
+                        self.backtrack(bj)
+                        self.backtrack(0)
+                        self.reduce()
+                        lsr = 0
+                        rlimit += self.reduce_inc
+                        c = self.top
+                        if c + 3 + len(learned) > self.depth:
+                            self.result = 0
+                            return 0
                     self.store[c] = len(learned) | LEARNED | (GLUE if lbd <= 2 else 0)
                     for i, l in enumerate(learned):
                         self.store[c + 3 + i] = l
@@ -290,8 +302,9 @@ class Model:
                     self.top = c + 3 + len(learned)
                     self.nlearned += 1
                     lsr += 1
-                    self.backtrack(bj)
-                    self.assign(learned[0], c)
+                    if not emerg:
+                        self.backtrack(bj)
+                        self.assign(learned[0], c)
                 else:
                     self.backtrack(0)
                     self.assign(learned[0], 0)
@@ -307,7 +320,7 @@ class Model:
                     lv = 1
                 else:
                     lv *= 2
-            if lsr >= rlimit or self.top - self.uw > self.depth - self.reserve:
+            if lsr >= rlimit:
                 self.backtrack(0)
                 self.reduce()
                 lsr = 0

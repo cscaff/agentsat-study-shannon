@@ -21,7 +21,8 @@ NVAR = 1 << VB
 NLIT = 1 << LB
 DEPTH = 65536           # clause store words (18 bit)
 AB = 16                 # store address bits
-PB = AB + 1             # watch pointer: (clause_addr << 1) | slot; 0 = null
+PB = AB + 1             # watch pointer: (clause_addr << 1) | slot
+NULL = (1 << PB) - 1    # null watch pointer (no clause starts at 0xFFFF)
 
 LEARNED_BIT = 12
 GLUE_BIT = 13
@@ -38,10 +39,14 @@ def var(lit):
 
 
 class Core(Elaboratable):
-    def __init__(self, depth=DEPTH, reserve=8192, luby_shift=8, reduce_first=2000,
-                 reduce_inc=300, stamp_bits=16):
+    def __init__(self, depth=DEPTH, limit=DEPTH - 4096, load_slack=1024, luby_shift=8,
+                 reduce_first=2000, reduce_inc=300, stamp_bits=16):
+        # depth: physical store words. limit: STORE_WORDS of docs/algorithm.md; the
+        # words above it are scratch for the learned clause being built (and hold
+        # the unit clauses during load), so depth >= limit + max_vars + 4.
         self.depth = depth
-        self.reserve = reserve
+        self.limit = limit
+        self.load_slack = load_slack
         self.luby_shift = luby_shift
         self.reduce_first = reduce_first
         self.reduce_inc = reduce_inc
@@ -99,8 +104,9 @@ class Core(Elaboratable):
         m.d.comb += nv.eq(self.nvars[:VB])
 
         # load
-        cstart = Signal(18, init=1)
-        wp = Signal(18, init=4)
+        cstart = Signal(18, init=0)
+        wp = Signal(18, init=3)
+        ut = Signal(18, init=self.depth - 1)    # unit clauses: stored downwards from the end
         lit_in = Signal(LB)
         scan = Signal(18)
         lpv = Signal()
@@ -109,7 +115,8 @@ class Core(Elaboratable):
         ovf = Signal()
         empty = Signal()
         badvar = Signal()
-        uw = Signal(18, init=1)     # store words not counted by the spec's store_top
+        emerg = Signal()
+        moved = Signal()
 
         # solve
         top = Signal(18)
@@ -182,7 +189,7 @@ class Core(Elaboratable):
         sat = Signal()
         lvl1 = Signal(VB)
         multi = Signal()
-        RES = self.reserve
+        LIM = self.limit
 
         result = Signal(2)
         info = Signal(32)
@@ -224,11 +231,17 @@ class Core(Elaboratable):
                             m.d.sync += [wp.eq(cstart + 3), taut.eq(0)]
                         with m.Elif(wp == cstart + 3):
                             m.d.sync += empty.eq(1)
+                        with m.Elif(wp == cstart + 4):
+                            # unit clause: kept in the unit area (lit_in is its literal)
+                            with m.If(ut < LIM):
+                                m.d.sync += ovf.eq(1)
+                            with m.Else():
+                                st_write(ut, lit_in)
+                                m.d.sync += ut.eq(ut - 1)
+                            m.d.sync += wp.eq(cstart + 3)
                         with m.Else():
                             with m.If(~ovf):
                                 st_write(cstart, wp - cstart - 3)
-                            with m.If(wp == cstart + 4):
-                                m.d.sync += uw.eq(uw + 4)
                             m.d.sync += [cstart.eq(wp), wp.eq(wp + 3)]
                     with m.Else():
                         with m.If((mag > self.nvars) | (mag >= NVAR)):
@@ -246,7 +259,8 @@ class Core(Elaboratable):
                     with m.If(badvar):
                         m.d.sync += info.eq(INFO_BAD_VAR)
                         m.next = "REJECT"
-                    with m.Elif(ovf | (cstart - uw > D - RES) | (nv + 2 >= SMAX)):
+                    with m.Elif(ovf | (cstart > LIM - self.load_slack) | (nv + 2 >= SMAX)
+                                | (nv + 4 > D - LIM)):
                         m.d.sync += info.eq(INFO_LOAD_OVF)
                         m.next = "REJECT"
                     with m.Elif(empty):
@@ -269,7 +283,7 @@ class Core(Elaboratable):
                         m.d.sync += taut.eq(1)
                 with m.If(~issue & ~lpv):
                     with m.If(~dup):
-                        with m.If(wp < D):
+                        with m.If(wp < LIM):
                             st_write(wp, lit_in)
                         with m.Else():
                             m.d.sync += ovf.eq(1)
@@ -280,7 +294,7 @@ class Core(Elaboratable):
             # ======== init per-variable state ========
             with m.State("INIT"):
                 v = i[1:VB + 1]
-                hd_write(i, 0)
+                hd_write(i, NULL)
                 with m.If(~i[0]):
                     m.d.comb += [
                         vi_w.addr.eq(v), vi_w.data.eq(0), vi_w.en.eq(1),
@@ -292,17 +306,19 @@ class Core(Elaboratable):
                     ]
                 m.d.sync += i.eq(i + 1)
                 with m.If(i == Cat(C(1, 1), nv)):
-                    m.d.sync += c.eq(1)
+                    m.d.sync += c.eq(0)
                     m.next = "AT0"
 
-            # ======== attach original clauses ========
+            # ======== attach all clauses (start, and after reduce) ========
             with m.State("AT0"):
                 with m.If(c >= top):
-                    m.d.sync += gc_attach.eq(0)
-                    with m.If(gc_attach):
+                    m.d.sync += [gc_attach.eq(0), emerg.eq(0), k.eq(D - 1)]
+                    with m.If(gc_attach & ~emerg):
                         m.next = "DS"
-                    with m.Else():
+                    with m.Elif(gc_attach):
                         m.next = "PROP"
+                    with m.Else():
+                        m.next = "UN0"
                 with m.Else():
                     m.d.comb += st_r.addr.eq(c)
                     m.next = "AT1"
@@ -312,12 +328,8 @@ class Core(Elaboratable):
                 m.next = "AT2"
             with m.State("AT2"):
                 m.d.sync += alit.eq(sd[:LB])
-                with m.If(ln == 1):
-                    m.d.comb += vi_r.addr.eq(var(sd))
-                    m.next = "AT_U"
-                with m.Else():
-                    m.d.comb += hd_r.addr.eq(sd[:LB])
-                    m.next = "AT3"
+                m.d.comb += hd_r.addr.eq(sd[:LB])
+                m.next = "AT3"
             with m.State("AT3"):
                 st_write(c + 1 + s, hd)
                 hd_write(alit, Cat(s, c))
@@ -328,18 +340,28 @@ class Core(Elaboratable):
                 with m.Else():
                     m.d.sync += c.eq(c + 3 + ln)
                     m.next = "AT0"
-            with m.State("AT_U"):
+            # ---- unit clauses in load order (store words D-1 downwards) ----
+            with m.State("UN0"):
+                with m.If(k <= ut):
+                    m.next = "PROP"
+                with m.Else():
+                    m.d.comb += st_r.addr.eq(k)
+                    m.next = "UN1"
+            with m.State("UN1"):
+                m.d.sync += alit.eq(sd[:LB])
+                m.d.comb += vi_r.addr.eq(var(sd))
+                m.next = "UN2"
+            with m.State("UN2"):
+                m.d.sync += k.eq(k - 1)
                 with m.If(v_assigned):
                     with m.If(~lit_true(alit)):
                         m.d.sync += result.eq(2)
                         m.next = "DONE"
                     with m.Else():
-                        m.d.sync += c.eq(c + 4)
-                        m.next = "AT0"
+                        m.next = "UN0"
                 with m.Else():
                     assign(alit, 0, 0)
-                    m.d.sync += c.eq(c + 4)
-                    m.next = "AT0"
+                    m.next = "UN0"
 
             # ======== BCP ========
             with m.State("PROP"):
@@ -349,14 +371,14 @@ class Core(Elaboratable):
                     m.d.comb += tr_r.addr.eq(qhead)
                     m.next = "P1"
             with m.State("P1"):
-                m.d.sync += [f.eq(tr_r.data ^ 1), prev.eq(0)]
+                m.d.sync += [f.eq(tr_r.data ^ 1), prev.eq(NULL)]
                 m.d.comb += hd_r.addr.eq(tr_r.data ^ 1)
                 m.next = "P2"
             with m.State("P2"):
                 m.d.sync += cur.eq(hd)
                 m.next = "VISIT"
             with m.State("VISIT"):
-                with m.If(cur == 0):
+                with m.If(cur == NULL):
                     m.d.sync += qhead.eq(qhead + 1)
                     m.next = "PROP"
                 with m.Else():
@@ -413,7 +435,7 @@ class Core(Elaboratable):
                 hd_write(L, cur)
                 m.next = "R3"
             with m.State("R3"):
-                with m.If(prev == 0):
+                with m.If(prev == NULL):
                     hd_write(f, nxt)
                 with m.Else():
                     st_write(prev[1:] + 1 + prev[0], nxt)
@@ -566,10 +588,9 @@ class Core(Elaboratable):
                 with m.If(lcnt == 1):
                     m.d.sync += [target.eq(0), bt_ret.eq(RET_UNIT)]
                     m.next = "BT0"
-                with m.Elif(top + 3 + lcnt > D):
-                    m.d.sync += [result.eq(0), info.eq(INFO_STORE_FULL)]
-                    m.next = "DONE"
                 with m.Else():
+                    # does not fit below LIM: emergency reduce (algorithm.md section 4)
+                    m.d.sync += emerg.eq(top + 3 + lcnt > LIM)
                     st_write(top + 3, uip)
                     m.next = "AF1"
             with m.State("AF1"):
@@ -583,7 +604,10 @@ class Core(Elaboratable):
                 m.d.sync += k.eq(1)
                 m.next = "CS0"
             with m.State("CS0"):
-                with m.If(k == lcnt):
+                with m.If((k == lcnt) & emerg):
+                    m.d.sync += [target.eq(0), bt_ret.eq(RET_REDUCE)]
+                    m.next = "BT0"
+                with m.Elif(k == lcnt):
                     m.d.comb += hd_r.addr.eq(uip)
                     m.next = "AL1"
                 with m.Else():
@@ -652,7 +676,7 @@ class Core(Elaboratable):
                 with m.Else():
                     m.next = "RDC"
             with m.State("RDC"):
-                with m.If((lsr >= rlimit) | (top - uw > D - RES)):
+                with m.If(lsr >= rlimit):
                     m.d.sync += [target.eq(0), bt_ret.eq(RET_REDUCE)]
                     m.next = "BT0"
                 with m.Else():
@@ -660,11 +684,20 @@ class Core(Elaboratable):
 
             # ======== reduce: compact the store, then rebuild watches ========
             with m.State("GC0"):
-                m.d.sync += [src.eq(1), dst.eq(1), li.eq(0), nlk.eq(0)]
+                m.d.sync += [src.eq(0), dst.eq(0), li.eq(0), nlk.eq(0), moved.eq(0)]
                 m.next = "GH"
             with m.State("GH"):
-                with m.If(src >= top):
-                    m.d.sync += [top.eq(dst), uw.eq(1), nl.eq(nlk), lsr.eq(0),
+                with m.If((src >= top) & emerg & ~moved):
+                    # emergency: append the pending learned clause (at old top)
+                    with m.If(dst + 3 + lcnt > LIM):
+                        m.d.sync += [result.eq(0), info.eq(INFO_STORE_FULL)]
+                        m.next = "DONE"
+                    with m.Else():
+                        m.d.sync += [moved.eq(1), ln.eq(lcnt), k.eq(0), p1v.eq(0),
+                                     nlk.eq(nlk + 1)]
+                        m.next = "GCP"
+                with m.Elif(src >= top):
+                    m.d.sync += [top.eq(dst), nl.eq(nlk), lsr.eq(emerg),
                                  rlimit.eq(rlimit + self.reduce_inc), i.eq(0),
                                  self.reduces.eq(self.reduces + 1)]
                     m.next = "GZ"
@@ -689,7 +722,7 @@ class Core(Elaboratable):
                     m.next = "GK"
             with m.State("GK"):
                 learned = hdr[LEARNED_BIT]
-                keep = ~sat & (~learned | hdr[GLUE_BIT] | hdr[USED_BIT] | (li >= (nl >> 1)))
+                keep = ~sat & (~learned | (hdr[GLUE_BIT] & hdr[USED_BIT]) | (li >= (nl >> 1)))
                 with m.If(learned):
                     m.d.sync += li.eq(li + 1)
                 with m.If(keep):
@@ -715,10 +748,10 @@ class Core(Elaboratable):
                     m.d.sync += [src.eq(src + 3 + ln), dst.eq(dst + 3 + ln)]
                     m.next = "GH"
             with m.State("GZ"):
-                hd_write(i, 0)
+                hd_write(i, NULL)
                 m.d.sync += i.eq(i + 1)
                 with m.If(i == Cat(C(1, 1), nv)):
-                    m.d.sync += [c.eq(1), gc_attach.eq(1)]
+                    m.d.sync += [c.eq(0), gc_attach.eq(1)]
                     m.next = "AT0"
 
             # ======== decide ========
@@ -755,7 +788,7 @@ class Core(Elaboratable):
 
 class Solver(Elaboratable):
     # Largest instance we can hold (the store may still overflow -> REJECTED).
-    max_vars = NVAR - 1
+    max_vars = NVAR - 4      # learned-clause scratch above `limit` holds nvars + 3 words
     max_clauses = 16384
     max_lits = 60000
 
