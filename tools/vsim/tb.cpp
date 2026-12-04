@@ -6,7 +6,8 @@
 #include <cstring>
 static Vtop *t;
 static unsigned long long cyc = 0;
-static void tick() { t->clk = 0; t->eval(); t->clk = 1; t->eval(); cyc++; }
+static unsigned long long hist[256]; static bool prof = false;
+static void tick() { if (prof) hist[t->dbg_state]++; t->clk = 0; t->eval(); t->clk = 1; t->eval(); cyc++; }
 int main(int argc, char **argv) {
     FILE *f = fopen(argv[1], "r");
     unsigned long long maxc = argc > 2 ? strtoull(argv[2], 0, 10) : 10000000000ull;
@@ -26,10 +27,11 @@ int main(int argc, char **argv) {
     t->nvars = nv; t->nclauses = cls.size(); long nl = 0; for (auto &c : cls) nl += c.size(); t->nlits = nl;
     for (int w : words) { while (!t->load_ready) tick(); t->load_valid = 1; t->load_data = w; tick(); t->load_valid = 0; }
     tick(); tick();
-    t->start = 1; tick(); t->start = 0;
+    t->start = 1; tick(); t->start = 0; prof = getenv("PROFILE") != 0;
     unsigned long long c0 = cyc;
     while (!t->done && !t->rejected && cyc - c0 < maxc && t->dbg_conflicts < maxconf) tick();
-    unsigned long long solve = cyc - c0;
+    unsigned long long solve = cyc - c0; prof = false;
+    if (getenv("PROFILE")) for (int i = 0; i < 256; i++) if (hist[i]) fprintf(stderr, "state %d %llu\n", i, hist[i]);
     const char *res = (!t->done && t->dbg_conflicts >= maxconf) ? "CAP" : t->rejected ? "REJECTED" : !t->done ? "TIMEOUT" : t->result == 1 ? "SAT" : t->result == 2 ? "UNSAT" : "UNKNOWN";
     int ok = -1;
     if (t->done && t->result == 1) {

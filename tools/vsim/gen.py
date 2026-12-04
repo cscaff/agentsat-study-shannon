@@ -14,20 +14,25 @@ class Top(Elaboratable):
         self.dbg_decisions = Signal(32)
         self.dbg_props = Signal(32)
         self.dbg_reduces = Signal(16)
+        self.dbg_state = Signal(8)
         self.ports = [sv.start, sv.abort, sv.nvars, sv.nclauses, sv.nlits, sv.load_valid,
                       sv.load_data, sv.model_addr, sv.idle, sv.load_ready, sv.done,
                       sv.rejected, sv.result, sv.info, sv.model_val, self.dbg_conflicts,
-                      self.dbg_decisions, self.dbg_props, self.dbg_reduces]
+                      self.dbg_decisions, self.dbg_props, self.dbg_reduces, self.dbg_state]
 
     def elaborate(self, platform):
         m = Module()
         m.submodules.sv = self.sv
         c = self.sv.core
         m.d.comb += [self.dbg_conflicts.eq(c.conflicts), self.dbg_decisions.eq(c.decisions),
-                     self.dbg_props.eq(c.props), self.dbg_reduces.eq(c.reduces)]
+                     self.dbg_props.eq(c.props), self.dbg_reduces.eq(c.reduces),
+                     self.dbg_state.eq(c.state_dbg)]
         return m
 
 
 if __name__ == "__main__":
     t = Top()
     open(sys.argv[1], "w").write(rtlil.convert(t, name="top", ports=t.ports))
+    with open(os.path.join(os.path.dirname(sys.argv[1]), "states.txt"), "w") as f:
+        for name, code in t.sv.core.fsm.encoding.items():
+            f.write(f"{code} {name}\n")

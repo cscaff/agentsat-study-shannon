@@ -67,6 +67,7 @@ class Core(Elaboratable):
         self.conflicts = Signal(32)
         self.decisions = Signal(32)
         self.props = Signal(32)
+        self.state_dbg = Signal(8)
         self.reduces = Signal(16)
 
     def elaborate(self, platform):
@@ -936,7 +937,7 @@ class Core(Elaboratable):
             with m.State("REJECT"):
                 m.d.comb += self.rejected.eq(1)
 
-        m.d.comb += self.model_val.eq(v_value)
+        m.d.comb += [self.model_val.eq(v_value), self.state_dbg.eq(fsm.state)]
         return m
 
 
