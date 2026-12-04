@@ -508,7 +508,10 @@ class Core(Elaboratable):
                 m.d.comb += hd_r.addr.eq(tr_r.data ^ 1)
                 m.next = "P2"
             with m.State("P2"):
-                start_visit(hd)
+                m.d.sync += cur.eq(hd)          # registered: no BRAM -> adder -> BRAM path
+                m.next = "P3"
+            with m.State("P3"):
+                start_visit(cur)
             with m.State("VB"):
                 ow = Mux(lpar, dE, dO)
                 m.d.sync += [nxt.eq(Mux(lpar, dO, dE)[:PB]), other.eq(ow[:LB]),
