@@ -154,6 +154,17 @@ class Core(Elaboratable):
         p2pos = Signal(VB + 2)
         j = Signal(VB + 2)
         lend = Signal()
+        use_reg = Signal()
+        bri = Signal(VB + 2)
+        nlw = Signal(18)
+        nl_v = Signal()
+        aproc = Signal()
+        ri = Signal(VB + 1)
+        w1v = Signal()
+        w1idx = Signal(VB + 1)
+        w2v = Signal()
+        w2idx = Signal(VB + 1)
+        w2lit = Signal(LB)
         lastw = Signal(LB)
         firstlit = Signal(LB)
         fin_last = Signal(18)
@@ -264,6 +275,27 @@ class Core(Elaboratable):
 
         def lit_true(lit):    # uses vd for var(lit) read last cycle
             return v_assigned & (v_value ^ lit[0])
+
+        # write queues for the BCP move (see state R0)
+        qEa = [Signal(AB - 1, name=f"qEa{x}") for x in range(3)]
+        qEd = [Signal(18, name=f"qEd{x}") for x in range(3)]
+        qEv = [Signal(name=f"qEv{x}") for x in range(3)]
+        qOa = [Signal(AB - 1, name=f"qOa{x}") for x in range(3)]
+        qOd = [Signal(18, name=f"qOd{x}") for x in range(3)]
+        qOv = [Signal(name=f"qOv{x}") for x in range(3)]
+        hqa = Signal(LB)
+        hqd = Signal(PB)
+        hqv = Signal()
+        qbusy = Signal()
+        m.d.comb += qbusy.eq(qEv[0] | qOv[0] | hqv)
+        for wport, qa, qd, qv in ((wE, qEa, qEd, qEv), (wO, qOa, qOd, qOv)):
+            with m.If(qv[0]):
+                m.d.comb += [wport.addr.eq(qa[0]), wport.data.eq(qd[0]), wport.en.eq(1)]
+            m.d.sync += [qa[0].eq(qa[1]), qd[0].eq(qd[1]), qv[0].eq(qv[1]),
+                         qa[1].eq(qa[2]), qd[1].eq(qd[2]), qv[1].eq(qv[2]), qv[2].eq(0)]
+        with m.If(hqv):
+            m.d.comb += [hd_w.addr.eq(hqa), hd_w.data.eq(hqd), hd_w.en.eq(1)]
+            m.d.sync += hqv.eq(0)
 
         start_q = Signal()      # a START that arrives in LD_SCAN/LD_FIN is not lost
         m.d.sync += start_q.eq(start_q | self.start)
@@ -459,7 +491,9 @@ class Core(Elaboratable):
                 return ~vv[0] | (vv[1] ^ w[0])
 
             with m.State("PROP"):
-                with m.If(qhead == trail_sz):
+                with m.If(qbusy):
+                    pass
+                with m.Elif(qhead == trail_sz):
                     m.next = "RC"
                 with m.Else():
                     m.d.comb += tr_r.addr.eq(qhead)
@@ -500,6 +534,7 @@ class Core(Elaboratable):
                 w1b = Mux(c[0], dO, dE)
                 fa = a2v & nonfalse(vb_r.data, a2w)
                 fb = b2v & nonfalse(vc_r.data, b2w)
+                m.d.comb += hd_r.addr.eq(Mux(fa, a2w, b2w)[:LB])
                 with m.If(fa):
                     m.d.sync += [L.eq(a2w[:LB]), lpos.eq(p2pos), lend.eq(a2w[END_BIT])]
                     m.next = "R0"
@@ -519,70 +554,97 @@ class Core(Elaboratable):
                 with m.Else():
                     m.next = "CONFL"
             # ---- replacement found: L at position lpos moves to slot s, f to lpos ----
+            # All writes of the move are issued here (first write per bank now, the rest
+            # drain from small queues over the next cycles) and the next visit starts.
             with m.State("R0"):
-                st_write(c + 3 + lpos, Cat(f, C(0, 4), lend))
-                with m.If(lpos[0] != s):
-                    st_write(c + 3 + s, L)
-                m.d.comb += hd_r.addr.eq(L)
-                m.next = "R1"
-            with m.State("R1"):
-                st_write(c + 1 + s, hd)
-                hd_write(L, cur)
-                m.next = "R2"
-            with m.State("R2"):
-                deferred = lpos[0] == s
-                slot_a = Signal(18)
-                m.d.comb += slot_a.eq(c + 3 + s)
-                with m.If(deferred):
-                    st_write(slot_a, L)
                 plink = Signal(18)
                 m.d.comb += plink.eq(prev[1:] + 1 + prev[0])
-                with m.If(prev == NULL):
-                    hd_write(f, nxt)
-                    start_visit(nxt)
-                with m.Elif(~deferred | (plink[0] != slot_a[0])):
-                    st_write(plink, nxt)
-                    start_visit(nxt)
-                with m.Else():
-                    m.next = "R3"
-            with m.State("R3"):
-                st_write(prev[1:] + 1 + prev[0], nxt)
+                items = [
+                    (c + 3 + s, L, C(1, 1)),
+                    (c + 1 + s, hd, C(1, 1)),
+                    (c + 3 + lpos, Cat(f, C(0, 4), lend), C(1, 1)),
+                    (plink, nxt, prev != NULL),
+                ]
+                isig = []
+                for (ad, da, va) in items:
+                    sa_ = Signal(18)
+                    sd_ = Signal(18)
+                    sv_ = Signal()
+                    m.d.comb += [sa_.eq(ad), sd_.eq(da), sv_.eq(va)]
+                    isig.append((sa_, sd_, sv_))
+                for b, (wport, qa, qd, qv) in enumerate(((wE, qEa, qEd, qEv), (wO, qOa, qOd, qOv))):
+                    inb = [iv & (ia[0] == b) for (ia, idd, iv) in isig]
+                    pos = []
+                    acc = C(0, 3)
+                    for x in inb:
+                        pos.append(acc)
+                        acc = acc + x
+                    for kk in range(4):
+                        ea = Signal(AB - 1, name=f"ea{b}{kk}")
+                        ed = Signal(18, name=f"ed{b}{kk}")
+                        ev = Signal(name=f"ev{b}{kk}")
+                        for (ia, idd, iv), x, ps in zip(isig, inb, pos):
+                            with m.If(x & (ps == kk)):
+                                m.d.comb += [ea.eq(ia[1:]), ed.eq(idd), ev.eq(1)]
+                        if kk == 0:
+                            with m.If(ev):
+                                m.d.comb += [wport.addr.eq(ea), wport.data.eq(ed), wport.en.eq(1)]
+                        else:
+                            m.d.sync += [qa[kk - 1].eq(ea), qd[kk - 1].eq(ed), qv[kk - 1].eq(ev)]
+                hd_write(L, cur)
+                m.d.sync += [hqa.eq(f), hqd.eq(nxt), hqv.eq(prev == NULL)]
                 start_visit(nxt)
 
             # ======== conflict analysis ========
             with m.State("CONFL"):
-                with m.If(dl == 0):
+                with m.If(qbusy):
+                    pass
+                with m.Elif(dl == 0):
                     m.d.sync += result.eq(2)
                     m.next = "DONE"
                 with m.Else():
                     m.d.sync += [conflicts.eq(conflicts + 1), since.eq(since + 1),
+
                                  pathc.eq(0), lcnt.eq(1), maxlvl.eq(0), maxidx.eq(1),
                                  first.eq(1), idx.eq(trail_sz - 1), multi.eq(0)]
                     m.next = "AN0"
+            # Literal loop: AN3 handles literal i (and prefetches literal i+1 plus the
+            # var's seen/level/VMTF links), AN4 resolves it and does the first half of
+            # the VMTF bump, B2 the second half. ~2 cycles/literal, +1 per bump.
             with m.State("AN0"):
                 m.d.comb += st_r.addr.eq(c)
                 m.next = "AN1"
             with m.State("AN1"):
-                m.d.sync += [ln.eq(sd[:VB]), i.eq(0)]
+                m.d.sync += [ln.eq(sd[:VB]), i.eq(1), use_reg.eq(0)]
                 with m.If(sd[LEARNED_BIT]):
                     st_write(c, sd | (1 << USED_BIT))
-                m.next = "AN2"
-            with m.State("AN2"):
-                with m.If(i == ln):
-                    m.next = "AW0"
-                with m.Else():
-                    m.d.comb += st_r.addr.eq(c + 3 + i)
-                    m.d.sync += i.eq(i + 1)
-                    m.next = "AN3"
+                m.d.comb += st_r.addr.eq(c + 3)
+                m.next = "AN3"
             with m.State("AN3"):
-                m.d.sync += alit.eq(sd[:LB])
-                with m.If(~first & (var(sd) == var(plit))):
-                    m.next = "AN2"
+                lw = Mux(use_reg, nlw, sd)
+                m.d.sync += [alit.eq(lw[:LB]), aproc.eq(first | (var(lw) != var(plit))),
+                             nl_v.eq(i < ln), i.eq(i + 1)]
+                m.d.comb += [vi_r.addr.eq(var(lw)), sn_r.addr.eq(var(lw)),
+                             pv_r.addr.eq(var(lw)), nx_r.addr.eq(var(lw)),
+                             st_r.addr.eq(c + 3 + i)]
+                m.next = "AN4"
+
+            def an_dispatch():
+                with m.If(nl_v):
+                    m.next = "AN3"
                 with m.Else():
-                    m.d.comb += [vi_r.addr.eq(var(sd)), sn_r.addr.eq(var(sd))]
-                    m.next = "AN4"
+                    m.d.sync += [ri.eq(idx), w1v.eq(0), w2v.eq(0)]
+                    m.next = "AW"
+
+            def stamp_bump(v):
+                m.d.comb += [sp_w.addr.eq(v), sp_w.data.eq(ctr + 1), sp_w.en.eq(1)]
+                m.d.sync += ctr.eq(ctr + 1)
+                with m.If(v == search):
+                    m.d.sync += search_stamp.eq(ctr + 1)
+
             with m.State("AN4"):
-                with m.If(~sn_r.data & (v_level != 0)):
+                m.d.sync += [nlw.eq(sd), use_reg.eq(1)]
+                with m.If(aproc & ~sn_r.data & (v_level != 0)):
                     m.d.comb += [sn_w.addr.eq(var(alit)), sn_w.data.eq(1), sn_w.en.eq(1)]
                     with m.If(v_level == dl):
                         m.d.sync += pathc.eq(pathc + 1)
@@ -596,91 +658,72 @@ class Core(Elaboratable):
                             m.d.sync += [buf1.eq(alit), lvl1.eq(v_level)]
                         with m.Elif(v_level != lvl1):
                             m.d.sync += multi.eq(1)
-                    m.d.sync += bv.eq(var(alit))
-                    m.next = "B0"
-                with m.Else():
-                    m.next = "AN2"
-
-            # ---- VMTF bump of bv (move to last), returns to AN2 ----
-            with m.State("B0"):
-                with m.If(bv == vlast):
-                    m.d.comb += [sp_w.addr.eq(bv), sp_w.data.eq(ctr + 1), sp_w.en.eq(1)]
-                    m.d.sync += ctr.eq(ctr + 1)
-                    with m.If(bv == search):
-                        m.d.sync += search_stamp.eq(ctr + 1)
-                    with m.If(ctr + 1 == SMAX):
-                        m.next = "RN0"
+                    # VMTF bump (move var to last), first half
+                    bvar = var(alit)
+                    m.d.sync += bv.eq(bvar)
+                    with m.If(bvar == vlast):
+                        stamp_bump(bvar)
+                        with m.If(ctr + 1 == SMAX):
+                            m.next = "RN0"
+                        with m.Else():
+                            an_dispatch()
                     with m.Else():
-                        m.next = "AN2"
+                        pd, nd = pv_r.data, nx_r.data
+                        with m.If(pd != 0):
+                            m.d.comb += [nx_w.addr.eq(pd), nx_w.data.eq(nd), nx_w.en.eq(1)]
+                        with m.Else():
+                            m.d.sync += vfirst.eq(nd)
+                        m.d.comb += [pv_w.addr.eq(nd), pv_w.data.eq(pd), pv_w.en.eq(1)]
+                        m.next = "B2"
                 with m.Else():
-                    m.d.comb += [pv_r.addr.eq(bv), nx_r.addr.eq(bv)]
-                    m.next = "B1"
-            with m.State("B1"):
-                pd, nd = pv_r.data, nx_r.data
-                with m.If(pd != 0):
-                    m.d.comb += [nx_w.addr.eq(pd), nx_w.data.eq(nd), nx_w.en.eq(1)]
-                with m.Else():
-                    m.d.sync += vfirst.eq(nd)
-                m.d.comb += [pv_w.addr.eq(nd), pv_w.data.eq(pd), pv_w.en.eq(1)]
-                m.next = "B2"
+                    an_dispatch()
             with m.State("B2"):
+                # next[last] stays stale: the queue is only walked forward up to vlast
                 m.d.comb += [pv_w.addr.eq(bv), pv_w.data.eq(vlast), pv_w.en.eq(1),
-                             nx_w.addr.eq(bv), nx_w.data.eq(0), nx_w.en.eq(1)]
-                m.next = "B3"
-            with m.State("B3"):
-                m.d.comb += [nx_w.addr.eq(vlast), nx_w.data.eq(bv), nx_w.en.eq(1),
-                             sp_w.addr.eq(bv), sp_w.data.eq(ctr + 1), sp_w.en.eq(1)]
-                m.d.sync += [vlast.eq(bv), ctr.eq(ctr + 1)]
-                with m.If(bv == search):
-                    m.d.sync += search_stamp.eq(ctr + 1)
+                             nx_w.addr.eq(vlast), nx_w.data.eq(bv), nx_w.en.eq(1)]
+                m.d.sync += vlast.eq(bv)
+                stamp_bump(bv)
                 with m.If(ctr + 1 == SMAX):
                     m.next = "RN0"
                 with m.Else():
-                    m.next = "AN2"
-            # ---- stamp renumbering (order preserving) ----
+                    an_dispatch()
+            # ---- stamp renumbering (order preserving), first .. vlast ----
             with m.State("RN0"):
                 m.d.sync += [rv.eq(vfirst), k.eq(1)]
                 m.next = "RN1"
             with m.State("RN1"):
-                with m.If(rv == 0):
-                    m.d.sync += ctr.eq(k - 1)
-                    m.next = "AN2"
+                m.d.comb += [sp_w.addr.eq(rv), sp_w.data.eq(k), sp_w.en.eq(1),
+                             nx_r.addr.eq(rv)]
+                with m.If(rv == search):
+                    m.d.sync += search_stamp.eq(k)
+                m.d.sync += k.eq(k + 1)
+                with m.If(rv == vlast):
+                    m.d.sync += ctr.eq(k)
+                    an_dispatch()
                 with m.Else():
-                    m.d.comb += [sp_w.addr.eq(rv), sp_w.data.eq(k), sp_w.en.eq(1),
-                                 nx_r.addr.eq(rv)]
-                    with m.If(rv == search):
-                        m.d.sync += search_stamp.eq(k)
-                    m.d.sync += k.eq(k + 1)
                     m.next = "RN2"
             with m.State("RN2"):
                 m.d.sync += rv.eq(nx_r.data)
                 m.next = "RN1"
 
-            # ---- trail walk to the next seen literal ----
-            with m.State("AW0"):
-                m.d.comb += tr_r.addr.eq(idx)
-                m.next = "AW1"
-            with m.State("AW1"):
-                m.d.sync += alit.eq(tr_r.data)
-                m.d.comb += sn_r.addr.eq(var(tr_r.data))
-                m.next = "AW2"
-            with m.State("AW2"):
-                m.d.sync += idx.eq(idx - 1)
-                with m.If(~sn_r.data):
-                    m.next = "AW0"
-                with m.Else():
-                    m.d.sync += [plit.eq(alit), first.eq(0)]
-                    m.d.comb += [sn_w.addr.eq(var(alit)), sn_w.data.eq(0), sn_w.en.eq(1)]
+            # ---- trail walk to the next seen literal: 1 entry/cycle pipeline ----
+            with m.State("AW"):
+                m.d.comb += tr_r.addr.eq(ri)
+                m.d.sync += [ri.eq(ri - 1), w1v.eq(1), w1idx.eq(ri)]
+                # stage 1: trail literal -> seen, reason
+                m.d.comb += [sn_r.addr.eq(var(tr_r.data)), rs_r.addr.eq(var(tr_r.data))]
+                m.d.sync += [w2v.eq(w1v), w2lit.eq(tr_r.data), w2idx.eq(w1idx)]
+                # stage 2
+                with m.If(w2v & sn_r.data):
+                    m.d.sync += [plit.eq(w2lit), first.eq(0), idx.eq(w2idx - 1),
+                                 c.eq(rs_r.data)]
+                    m.d.comb += [sn_w.addr.eq(var(w2lit)), sn_w.data.eq(0), sn_w.en.eq(1)]
                     with m.If(pathc == 1):
-                        m.d.sync += uip.eq(alit ^ 1)
+                        m.d.sync += uip.eq(w2lit ^ 1)
                         m.next = "AF0"
                     with m.Else():
                         m.d.sync += pathc.eq(pathc - 1)
-                        m.d.comb += rs_r.addr.eq(var(alit))
-                        m.next = "AW3"
-            with m.State("AW3"):
-                m.d.sync += c.eq(rs_r.data)
-                m.next = "AN0"
+                        m.next = "AN0"
 
             # ---- finish: write learned clause, clear seen, attach ----
             with m.State("AF0"):
@@ -737,26 +780,30 @@ class Core(Elaboratable):
                 m.next = "BT0"
 
             # ======== backtrack to `target` ========
+            # 1 pop/cycle pipeline: issue trail[bri] -> vinfo/stamp -> check & unassign
             with m.State("BT0"):
+                m.d.sync += [bri.eq(trail_sz - 1), w1v.eq(0), w2v.eq(0)]
                 with m.If(trail_sz == 0):
                     m.next = "BTDONE"
                 with m.Else():
-                    m.d.comb += tr_r.addr.eq(trail_sz - 1)
-                    m.next = "BT1"
-            with m.State("BT1"):
-                m.d.sync += alit.eq(tr_r.data)
+                    m.next = "BTP"
+            with m.State("BTP"):
+                m.d.comb += tr_r.addr.eq(bri)
+                m.d.sync += [bri.eq(bri - 1), w1v.eq(~bri[-1]), w1idx.eq(bri)]
                 m.d.comb += [vi_r.addr.eq(var(tr_r.data)), sp_r.addr.eq(var(tr_r.data))]
-                m.next = "BT2"
-            with m.State("BT2"):
-                with m.If(v_level <= target):
-                    m.next = "BTDONE"
-                with m.Else():
-                    m.d.comb += [vi_w.addr.eq(var(alit)), vi_w.data.eq(0), vi_w.en.eq(1),
-                                 ph_w.addr.eq(var(alit)), ph_w.data.eq(v_value), ph_w.en.eq(1)]
-                    with m.If(sp_r.data > search_stamp):
-                        m.d.sync += [search.eq(var(alit)), search_stamp.eq(sp_r.data)]
-                    m.d.sync += trail_sz.eq(trail_sz - 1)
-                    m.next = "BT0"
+                m.d.sync += [w2v.eq(w1v), w2lit.eq(tr_r.data), w2idx.eq(w1idx)]
+                with m.If(w2v):
+                    with m.If(v_level <= target):
+                        m.next = "BTDONE"
+                    with m.Else():
+                        m.d.comb += [vi_w.addr.eq(var(w2lit)), vi_w.data.eq(0), vi_w.en.eq(1),
+                                     ph_w.addr.eq(var(w2lit)), ph_w.data.eq(v_value),
+                                     ph_w.en.eq(1)]
+                        with m.If(sp_r.data > search_stamp):
+                            m.d.sync += [search.eq(var(w2lit)), search_stamp.eq(sp_r.data)]
+                        m.d.sync += trail_sz.eq(w2idx)
+                        with m.If(w2idx == 0):
+                            m.next = "BTDONE"
             with m.State("BTDONE"):
                 m.d.sync += [qhead.eq(trail_sz), dl.eq(target)]
                 with m.Switch(bt_ret):
