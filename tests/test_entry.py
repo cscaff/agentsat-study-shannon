@@ -1,5 +1,6 @@
 """Register-map level tests of the real solver (Wishbone, abort, second instance)."""
 from amaranth.sim import Simulator
+from solver import Solver
 from design import Entry, R_CTRL, R_STATUS, R_RESULT, R_NVARS, R_NCLAUSES, R_NLITS, R_LOAD
 from test_register_map import wb, s32
 from test_solver import hard3sat
@@ -33,7 +34,7 @@ async def solve(ctx, dut, n, cls, limit=3_000_000):
 
 
 def test_abort_and_second_instance():
-    dut = Entry()
+    dut = Entry(solver_cls=lambda: Solver(prim=False))
     n1, c1 = hard3sat(7, 60)
     n2, c2 = 5, [[1, 2], [-1, 3], [-3, -2], [4, 5, -1], [-4]]
     n3, c3 = 3, [[1, 2], [-1, 2], [1, -2], [-1, -2]]

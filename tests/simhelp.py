@@ -4,7 +4,7 @@ from solver import Solver
 
 
 def run_solver(nvars, clauses, params={}, max_cycles=2_000_000, abort_first=False):
-    dut = Solver(**params)
+    dut = Solver(**{'prim': False, **params})
     out = {}
 
     async def tb(ctx):

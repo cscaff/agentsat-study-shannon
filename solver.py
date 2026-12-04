@@ -15,6 +15,8 @@ from amaranth import Cat, C, Const, Elaboratable, Module, Mux, Signal, signed
 from amaranth.hdl import ResetInserter
 from amaranth.lib.memory import Memory
 
+from store import StoreBank
+
 VB = 12                 # variable index bits (max_vars 4095)
 LB = VB + 1             # literal bits: lit = (var << 1) | neg
 NVAR = 1 << VB
@@ -40,11 +42,12 @@ def var(lit):
 
 class Core(Elaboratable):
     def __init__(self, depth=DEPTH, limit=DEPTH - 4096, load_slack=1024, luby_shift=8,
-                 reduce_first=2000, reduce_inc=300, stamp_bits=16):
+                 reduce_first=2000, reduce_inc=300, stamp_bits=16, prim=True):
         # depth: physical store words. limit: STORE_WORDS of docs/algorithm.md; the
         # words above it are scratch for the learned clause being built (and hold
         # the unit clauses during load), so depth >= limit + max_vars + 4.
         self.depth = depth
+        self.prim = prim        # True: clause store from DP16KD primitives (synthesis)
         self.limit = limit
         self.load_slack = load_slack
         self.luby_shift = luby_shift
@@ -83,8 +86,22 @@ class Core(Elaboratable):
         # Clause store: two banks by address parity, so the watch link (c+1+s) and the
         # other watch (c+4-s) -- always of opposite parity -- are read in one cycle, and
         # the replacement scan reads two literals per cycle.
-        rE, wE = mem("store_even", 18, D // 2)
-        rO, wO = mem("store_odd", 18, D // 2)
+        class _NS:
+            pass
+
+        def bank(name):
+            bk = StoreBank(D // 2, prim=self.prim)
+            setattr(m.submodules, name, bk)
+            r, w = _NS(), _NS()
+            r.addr, r.data = Signal(AB - 1, name=name + "_ra"), bk.a_data
+            w.addr, w.data, w.en = (Signal(AB - 1, name=name + "_wa"),
+                                    Signal(18, name=name + "_wd"), Signal(name=name + "_we"))
+            m.d.comb += [bk.a_addr.eq(r.addr), bk.b_addr.eq(w.addr), bk.b_wdata.eq(w.data),
+                         bk.b_we.eq(w.en)]
+            return r, w, bk
+
+        rE, wE, bankE = bank("store_even")
+        rO, wO, bankO = bank("store_odd")
         hd_r, hd_w = mem("head", PB, NLIT)
         vi_r, vi_w = mem("vinfo", 2 + VB, NVAR)    # {level, value, assigned}
         # two extra copies of {value, assigned} for the 2-literal/cycle scan

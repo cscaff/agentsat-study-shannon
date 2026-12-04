@@ -21,3 +21,4 @@ username:
   sourcefiles:
     - design.py
     - solver.py
+    - store.py
