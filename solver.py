@@ -1,64 +1,655 @@
-"""Your solver goes here.
+"""Team Shannon CDCL SAT solver (hardware).
 
-`design.py` implements the AgentSAT register map (docs/register_map_v1.md) and
-talks to this module through the small interface below. Replace the body of
-`Solver.elaborate` with your design and keep the ports, the class name and the
-capacity constants. You can add other files, import them here, and list them in
-`info.yaml`.
+Interface: see the original template notes in docs (start/abort/load/model).
+Algorithm: docs/algorithm.md; micro-architecture: NOTES.md (hardware section).
+A Python model with exactly the same decisions is tests/hwmodel.py.
 
-The placeholder below gives up on every instance: it reports DONE with result
-UNKNOWN as soon as it is started. That is a legal answer, so the template runs
-through the whole pipeline as is, and scores 2T on every instance.
-
-Interface (all signals are in the `sync` domain, which is your design clock):
-
-Driven by the shell (inputs to you):
-    start        1-cycle pulse. A new instance begins. The sizes below are valid.
-    abort        level. While high you MUST drop all instance state. See `idle`.
-    nvars, nclauses, nlits
-                 the instance size from the DIMACS header and the literal count
-                 (not counting the 0 terminators). Stable from before `start`
-                 until the next abort.
-    load_valid   1-cycle strobe: `load_data` carries one word of the clause
-                 stream. A positive or negative literal, or 0 to end a clause.
-                 The shell only strobes when `load_ready` is high.
-    load_data    signed 32-bit word.
-    model_addr   0-based variable index to read the model for (variable
-                 model_addr + 1). Held stable while the shell reads a literal.
-
-Driven by you (outputs):
-    idle         high when you hold no instance state and can take a new
-                 instance. Must be high at power-up. After `abort` goes high
-                 it must go high within 1,000 cycles. The runner waits for it.
-    load_ready   high when you can accept a `load_valid` strobe. Hold it low to
-                 stall the clause stream.
-    done         high (a 1-cycle pulse is enough) when the solve has finished
-                 and `result` is valid. Only used while an instance is running.
-    rejected     high (a pulse is enough) if you find you cannot hold this
-                 instance. It counts as unsolved, not wrong.
-    result       0 unknown, 1 SAT, 2 UNSAT. Sampled on `done`.
-    info         optional 32-bit reason code, for logs only. Sampled on `done`.
-    model_val    the value of variable `model_addr + 1` in the model: 1 true,
-                 0 false. It is read one cycle AFTER `model_addr`, so a block
-                 RAM with a registered output works. Only read after a SAT
-                 result.
-
-Capacity: declare the largest instance you can hold below. The runner skips any
-instance that is larger, and counts it as unsolved. Do not declare more than
-you can hold: a wrong answer is worse than a skip. The placeholder holds
-nothing, so all three are 0. Change them once your solver works.
+Everything is one sequential FSM (`Core`) around block RAMs with a registered
+read port (data valid one cycle after the address) and one write port each.
+`abort` resets every register of the core (ResetInserter); memories need no
+clearing because START initialises all per-variable state and the load
+rewrites the clause store.
 """
 
-from amaranth import Elaboratable, Module, Signal, signed
+from amaranth import Cat, C, Const, Elaboratable, Module, Mux, Signal, signed
+from amaranth.hdl import ResetInserter
+from amaranth.lib.memory import Memory
+
+VB = 12                 # variable index bits (max_vars 4095)
+LB = VB + 1             # literal bits: lit = (var << 1) | neg
+NVAR = 1 << VB
+NLIT = 1 << LB
+DEPTH = 65536           # clause store words (18 bit)
+AB = 16                 # store address bits
+PB = AB + 1             # watch pointer: (clause_addr << 1) | slot; 0 = null
+
+LEARNED_BIT = 12
+USED_BIT = 13
+
+# info codes
+INFO_STORE_FULL = 1
+INFO_LOAD_OVF = 2
+INFO_BAD_VAR = 3
+
+
+def var(lit):
+    return lit[1:LB]
+
+
+class Core(Elaboratable):
+    def __init__(self, depth=DEPTH):
+        self.depth = depth
+        self.start = Signal()
+        self.nvars = Signal(32)
+        self.load_valid = Signal()
+        self.load_data = Signal(signed(32))
+        self.model_addr = Signal(32)
+        self.idle = Signal()
+        self.load_ready = Signal()
+        self.done = Signal()
+        self.rejected = Signal()
+        self.result = Signal(2)
+        self.info = Signal(32)
+        self.model_val = Signal()
+        # statistics (for tests)
+        self.conflicts = Signal(32)
+        self.decisions = Signal(32)
+
+    def elaborate(self, platform):
+        m = Module()
+        D = self.depth
+
+        # ---------------- memories ----------------
+        def mem(name, width, depth):
+            mm = Memory(shape=width, depth=depth, init=[])
+            setattr(m.submodules, name, mm)
+            return mm.read_port(), mm.write_port()
+
+        st_r, st_w = mem("store", 18, D)
+        hd_r, hd_w = mem("head", PB, NLIT)
+        vi_r, vi_w = mem("vinfo", 2 + VB, NVAR)    # {level, value, assigned}
+        sn_r, sn_w = mem("seen", 1, NVAR)
+        ph_r, ph_w = mem("phase", 1, NVAR)
+        rs_r, rs_w = mem("reason", AB, NVAR)
+        tr_r, tr_w = mem("trail", LB, NVAR)
+        pv_r, pv_w = mem("vprev", VB, NVAR)
+        nx_r, nx_w = mem("vnext", VB, NVAR)
+        sp_r, sp_w = mem("stamp", 16, NVAR)
+
+        sd = st_r.data
+        hd = hd_r.data
+        vd = vi_r.data
+        v_assigned = vd[0]
+        v_value = vd[1]
+        v_level = vd[2:2 + VB]
+
+        # ---------------- registers ----------------
+        nv = Signal(VB)
+        m.d.comb += nv.eq(self.nvars[:VB])
+
+        # load
+        cstart = Signal(18, init=1)
+        wp = Signal(18, init=4)
+        lit_in = Signal(LB)
+        scan = Signal(18)
+        lpv = Signal()
+        dup = Signal()
+        taut = Signal()
+        ovf = Signal()
+        empty = Signal()
+        badvar = Signal()
+
+        # solve
+        top = Signal(18)
+        c = Signal(AB)
+        s = Signal()
+        cur = Signal(PB)
+        prev = Signal(PB)
+        nxt = Signal(PB)
+        f = Signal(LB)
+        other = Signal(LB)
+        ounas = Signal()
+        ln = Signal(VB)
+        i = Signal(VB + 2)
+        p1v = Signal()
+        p1pos = Signal(VB)
+        p2v = Signal()
+        p2pos = Signal(VB)
+        p2lit = Signal(LB)
+        L = Signal(LB)
+        lpos = Signal(VB)
+        trail_sz = Signal(VB + 1)
+        qhead = Signal(VB + 1)
+        dl = Signal(VB)
+        alit = Signal(LB)
+
+        # analysis
+        pathc = Signal(VB + 1)
+        lcnt = Signal(VB + 1)
+        maxlvl = Signal(VB)
+        maxidx = Signal(VB + 1)
+        maxlit = Signal(LB)
+        buf1 = Signal(LB)
+        idx = Signal(VB + 1)
+        plit = Signal(LB)
+        first = Signal()
+        uip = Signal(LB)
+        lc = Signal(AB)
+        k = Signal(17)
+
+        # vmtf
+        vfirst = Signal(VB)
+        vlast = Signal(VB)
+        search = Signal(VB)
+        search_stamp = Signal(16)
+        ctr = Signal(16)
+        bv = Signal(VB)
+        rv = Signal(VB)
+        dv = Signal(VB)
+
+        # backtrack
+        target = Signal(VB)
+        bt_ret = Signal(2)
+        RET_LEARN, RET_UNIT, RET_RESTART = 0, 1, 2
+
+        # restarts
+        since = Signal(32)
+        lu = Signal(32, init=1)
+        lv = Signal(24, init=1)
+
+        result = Signal(2)
+        info = Signal(32)
+        conflicts = self.conflicts
+        decisions = self.decisions
+
+        m.d.comb += [self.result.eq(result), self.info.eq(info)]
+
+        # ---------------- helpers ----------------
+        def st_write(addr, data):
+            m.d.comb += [st_w.addr.eq(addr), st_w.data.eq(data), st_w.en.eq(1)]
+
+        def hd_write(addr, data):
+            m.d.comb += [hd_w.addr.eq(addr), hd_w.data.eq(data), hd_w.en.eq(1)]
+
+        def assign(lit, reason, level):
+            m.d.comb += [
+                vi_w.addr.eq(var(lit)), vi_w.data.eq(Cat(C(1, 1), ~lit[0], level)), vi_w.en.eq(1),
+                rs_w.addr.eq(var(lit)), rs_w.data.eq(reason), rs_w.en.eq(1),
+                tr_w.addr.eq(trail_sz), tr_w.data.eq(lit), tr_w.en.eq(1),
+            ]
+            m.d.sync += trail_sz.eq(trail_sz + 1)
+
+        def lit_true(lit):    # uses vd for var(lit) read last cycle
+            return v_assigned & (v_value ^ lit[0])
+
+        # ---------------- FSM ----------------
+        with m.FSM(init="LD_IDLE"):
+            # ======== load ========
+            with m.State("LD_IDLE"):
+                m.d.comb += [self.idle.eq(1), self.load_ready.eq(1)]
+                x = self.load_data
+                mag = Signal(32)
+                m.d.comb += mag.eq(Mux(x[31], -x, x))
+                with m.If(self.load_valid):
+                    with m.If(x == 0):
+                        with m.If(taut):
+                            m.d.sync += [wp.eq(cstart + 3), taut.eq(0)]
+                        with m.Elif(wp == cstart + 3):
+                            m.d.sync += empty.eq(1)
+                        with m.Else():
+                            with m.If(~ovf):
+                                st_write(cstart, wp - cstart - 3)
+                            m.d.sync += [cstart.eq(wp), wp.eq(wp + 3)]
+                    with m.Else():
+                        with m.If((mag > self.nvars) | (mag >= NVAR)):
+                            m.d.sync += badvar.eq(1)
+                        m.d.sync += [lit_in.eq(Cat(x[31], mag[:VB])), scan.eq(cstart + 3),
+                                     lpv.eq(0), dup.eq(0)]
+                        m.next = "LD_SCAN"
+                with m.Elif(self.start):
+                    m.d.sync += [
+                        top.eq(cstart), i.eq(0),
+                        vfirst.eq(nv), vlast.eq(Mux(nv == 0, 0, 1)),
+                        search.eq(Mux(nv == 0, 0, 1)), search_stamp.eq(nv), ctr.eq(nv),
+                    ]
+                    with m.If(badvar):
+                        m.d.sync += info.eq(INFO_BAD_VAR)
+                        m.next = "REJECT"
+                    with m.Elif(ovf | (cstart + nv + 4 > D)):
+                        m.d.sync += info.eq(INFO_LOAD_OVF)
+                        m.next = "REJECT"
+                    with m.Elif(empty):
+                        m.d.sync += result.eq(2)
+                        m.next = "DONE"
+                    with m.Else():
+                        m.next = "INIT"
+
+            with m.State("LD_SCAN"):
+                m.d.comb += self.idle.eq(1)
+                issue = scan < wp
+                m.d.comb += st_r.addr.eq(scan)
+                with m.If(issue):
+                    m.d.sync += scan.eq(scan + 1)
+                m.d.sync += lpv.eq(issue)
+                with m.If(lpv):
+                    with m.If(sd[:LB] == lit_in):
+                        m.d.sync += dup.eq(1)
+                    with m.If(sd[:LB] == (lit_in ^ 1)):
+                        m.d.sync += taut.eq(1)
+                with m.If(~issue & ~lpv):
+                    with m.If(~dup):
+                        with m.If(wp < D):
+                            st_write(wp, lit_in)
+                        with m.Else():
+                            m.d.sync += ovf.eq(1)
+                        with m.If(~ovf):
+                            m.d.sync += wp.eq(wp + 1)
+                    m.next = "LD_IDLE"
+
+            # ======== init per-variable state ========
+            with m.State("INIT"):
+                v = i[1:VB + 1]
+                hd_write(i, 0)
+                with m.If(~i[0]):
+                    m.d.comb += [
+                        vi_w.addr.eq(v), vi_w.data.eq(0), vi_w.en.eq(1),
+                        sn_w.addr.eq(v), sn_w.data.eq(0), sn_w.en.eq(1),
+                        ph_w.addr.eq(v), ph_w.data.eq(0), ph_w.en.eq(1),
+                        pv_w.addr.eq(v), pv_w.data.eq(Mux(v < nv, v + 1, 0)), pv_w.en.eq(1),
+                        nx_w.addr.eq(v), nx_w.data.eq(Mux(v == 0, 0, v - 1)), nx_w.en.eq(1),
+                        sp_w.addr.eq(v), sp_w.data.eq(nv + 1 - v), sp_w.en.eq(1),
+                    ]
+                m.d.sync += i.eq(i + 1)
+                with m.If(i == Cat(C(1, 1), nv)):
+                    m.d.sync += c.eq(1)
+                    m.next = "AT0"
+
+            # ======== attach original clauses ========
+            with m.State("AT0"):
+                with m.If(c >= top):
+                    m.next = "PROP"
+                with m.Else():
+                    m.d.comb += st_r.addr.eq(c)
+                    m.next = "AT1"
+            with m.State("AT1"):
+                m.d.sync += [ln.eq(sd[:VB]), s.eq(0)]
+                m.d.comb += st_r.addr.eq(c + 3)
+                m.next = "AT2"
+            with m.State("AT2"):
+                m.d.sync += alit.eq(sd[:LB])
+                with m.If(ln == 1):
+                    m.d.comb += vi_r.addr.eq(var(sd))
+                    m.next = "AT_U"
+                with m.Else():
+                    m.d.comb += hd_r.addr.eq(sd[:LB])
+                    m.next = "AT3"
+            with m.State("AT3"):
+                st_write(c + 1 + s, hd)
+                hd_write(alit, Cat(s, c))
+                with m.If(s == 0):
+                    m.d.sync += s.eq(1)
+                    m.d.comb += st_r.addr.eq(c + 4)
+                    m.next = "AT2"
+                with m.Else():
+                    m.d.sync += c.eq(c + 3 + ln)
+                    m.next = "AT0"
+            with m.State("AT_U"):
+                with m.If(v_assigned):
+                    with m.If(~lit_true(alit)):
+                        m.d.sync += result.eq(2)
+                        m.next = "DONE"
+                    with m.Else():
+                        m.d.sync += c.eq(c + 4)
+                        m.next = "AT0"
+                with m.Else():
+                    assign(alit, 0, 0)
+                    m.d.sync += c.eq(c + 4)
+                    m.next = "AT0"
+
+            # ======== BCP ========
+            with m.State("PROP"):
+                with m.If(qhead == trail_sz):
+                    m.next = "RC"
+                with m.Else():
+                    m.d.comb += tr_r.addr.eq(qhead)
+                    m.next = "P1"
+            with m.State("P1"):
+                m.d.sync += [f.eq(tr_r.data ^ 1), prev.eq(0)]
+                m.d.comb += hd_r.addr.eq(tr_r.data ^ 1)
+                m.next = "P2"
+            with m.State("P2"):
+                m.d.sync += cur.eq(hd)
+                m.next = "VISIT"
+            with m.State("VISIT"):
+                with m.If(cur == 0):
+                    m.d.sync += qhead.eq(qhead + 1)
+                    m.next = "PROP"
+                with m.Else():
+                    m.d.sync += [c.eq(cur[1:]), s.eq(cur[0])]
+                    m.d.comb += st_r.addr.eq(cur[1:] + 1 + cur[0])
+                    m.next = "V1"
+            with m.State("V1"):
+                m.d.sync += nxt.eq(sd[:PB])
+                m.d.comb += st_r.addr.eq(c + 3 + ~s)
+                m.next = "V2"
+            with m.State("V2"):
+                m.d.sync += other.eq(sd[:LB])
+                m.d.comb += vi_r.addr.eq(var(sd))
+                m.next = "V3"
+            with m.State("V3"):
+                with m.If(lit_true(other)):
+                    m.d.sync += [prev.eq(cur), cur.eq(nxt)]
+                    m.next = "VISIT"
+                with m.Else():
+                    m.d.sync += ounas.eq(~v_assigned)
+                    m.d.comb += st_r.addr.eq(c)
+                    m.next = "V4"
+            with m.State("V4"):
+                m.d.sync += [ln.eq(sd[:VB]), i.eq(2), p1v.eq(0), p2v.eq(0)]
+                with m.If(sd[:VB] == 2):
+                    m.next = "NOREPL"
+                with m.Else():
+                    m.next = "SCAN"
+            with m.State("SCAN"):
+                issue = i < ln
+                m.d.comb += st_r.addr.eq(c + 3 + i)
+                with m.If(issue):
+                    m.d.sync += i.eq(i + 1)
+                m.d.sync += [p1v.eq(issue), p1pos.eq(i)]
+                # stage 1: literal arrives
+                m.d.comb += vi_r.addr.eq(var(sd))
+                m.d.sync += [p2v.eq(p1v), p2lit.eq(sd[:LB]), p2pos.eq(p1pos)]
+                # stage 2: its value arrives
+                nonfalse = ~v_assigned | (v_value ^ p2lit[0])
+                with m.If(p2v & nonfalse):
+                    m.d.sync += [L.eq(p2lit), lpos.eq(p2pos)]
+                    m.next = "REPL"
+                with m.Elif(~issue & ~p1v & ~p2v):
+                    m.next = "NOREPL"
+            with m.State("REPL"):
+                st_write(c + 3 + lpos, f)
+                m.next = "R1"
+            with m.State("R1"):
+                st_write(c + 3 + s, L)
+                m.d.comb += hd_r.addr.eq(L)
+                m.next = "R2"
+            with m.State("R2"):
+                st_write(c + 1 + s, hd)
+                hd_write(L, cur)
+                m.next = "R3"
+            with m.State("R3"):
+                with m.If(prev == 0):
+                    hd_write(f, nxt)
+                with m.Else():
+                    st_write(prev[1:] + 1 + prev[0], nxt)
+                m.d.sync += cur.eq(nxt)
+                m.next = "VISIT"
+            with m.State("NOREPL"):
+                with m.If(ounas):
+                    assign(other, c, dl)
+                    m.d.sync += [prev.eq(cur), cur.eq(nxt)]
+                    m.next = "VISIT"
+                with m.Else():
+                    m.next = "CONFL"
+
+            # ======== conflict analysis ========
+            with m.State("CONFL"):
+                m.d.sync += [conflicts.eq(conflicts + 1), since.eq(since + 1)]
+                with m.If(dl == 0):
+                    m.d.sync += result.eq(2)
+                    m.next = "DONE"
+                with m.Elif(top + nv + 4 > D):
+                    m.d.sync += [result.eq(0), info.eq(INFO_STORE_FULL)]
+                    m.next = "DONE"
+                with m.Else():
+                    m.d.sync += [pathc.eq(0), lcnt.eq(1), maxlvl.eq(0), maxidx.eq(1),
+                                 first.eq(1), idx.eq(trail_sz - 1)]
+                    m.next = "AN0"
+            with m.State("AN0"):
+                m.d.comb += st_r.addr.eq(c)
+                m.next = "AN1"
+            with m.State("AN1"):
+                m.d.sync += [ln.eq(sd[:VB]), i.eq(0)]
+                st_write(c, sd | (1 << USED_BIT))
+                m.next = "AN2"
+            with m.State("AN2"):
+                with m.If(i == ln):
+                    m.next = "AW0"
+                with m.Else():
+                    m.d.comb += st_r.addr.eq(c + 3 + i)
+                    m.d.sync += i.eq(i + 1)
+                    m.next = "AN3"
+            with m.State("AN3"):
+                m.d.sync += alit.eq(sd[:LB])
+                with m.If(~first & (var(sd) == var(plit))):
+                    m.next = "AN2"
+                with m.Else():
+                    m.d.comb += [vi_r.addr.eq(var(sd)), sn_r.addr.eq(var(sd))]
+                    m.next = "AN4"
+            with m.State("AN4"):
+                with m.If(~sn_r.data & (v_level != 0)):
+                    m.d.comb += [sn_w.addr.eq(var(alit)), sn_w.data.eq(1), sn_w.en.eq(1)]
+                    with m.If(v_level == dl):
+                        m.d.sync += pathc.eq(pathc + 1)
+                    with m.Else():
+                        st_write(top + 3 + lcnt, alit)
+                        m.d.sync += lcnt.eq(lcnt + 1)
+                        with m.If(v_level > maxlvl):
+                            m.d.sync += [maxlvl.eq(v_level), maxidx.eq(lcnt), maxlit.eq(alit)]
+                        with m.If(lcnt == 1):
+                            m.d.sync += buf1.eq(alit)
+                    m.d.sync += bv.eq(var(alit))
+                    m.next = "B0"
+                with m.Else():
+                    m.next = "AN2"
+
+            # ---- VMTF bump of bv (move to last), returns to AN2 ----
+            with m.State("B0"):
+                with m.If(bv == vlast):
+                    m.d.comb += [sp_w.addr.eq(bv), sp_w.data.eq(ctr + 1), sp_w.en.eq(1)]
+                    m.d.sync += ctr.eq(ctr + 1)
+                    with m.If(bv == search):
+                        m.d.sync += search_stamp.eq(ctr + 1)
+                    with m.If(ctr + 1 == 0xFFFF):
+                        m.next = "RN0"
+                    with m.Else():
+                        m.next = "AN2"
+                with m.Else():
+                    m.d.comb += [pv_r.addr.eq(bv), nx_r.addr.eq(bv)]
+                    m.next = "B1"
+            with m.State("B1"):
+                pd, nd = pv_r.data, nx_r.data
+                with m.If(pd != 0):
+                    m.d.comb += [nx_w.addr.eq(pd), nx_w.data.eq(nd), nx_w.en.eq(1)]
+                with m.Else():
+                    m.d.sync += vfirst.eq(nd)
+                m.d.comb += [pv_w.addr.eq(nd), pv_w.data.eq(pd), pv_w.en.eq(1)]
+                m.next = "B2"
+            with m.State("B2"):
+                m.d.comb += [pv_w.addr.eq(bv), pv_w.data.eq(vlast), pv_w.en.eq(1),
+                             nx_w.addr.eq(bv), nx_w.data.eq(0), nx_w.en.eq(1)]
+                m.next = "B3"
+            with m.State("B3"):
+                m.d.comb += [nx_w.addr.eq(vlast), nx_w.data.eq(bv), nx_w.en.eq(1),
+                             sp_w.addr.eq(bv), sp_w.data.eq(ctr + 1), sp_w.en.eq(1)]
+                m.d.sync += [vlast.eq(bv), ctr.eq(ctr + 1)]
+                with m.If(bv == search):
+                    m.d.sync += search_stamp.eq(ctr + 1)
+                with m.If(ctr + 1 == 0xFFFF):
+                    m.next = "RN0"
+                with m.Else():
+                    m.next = "AN2"
+            # ---- stamp renumbering (order preserving) ----
+            with m.State("RN0"):
+                m.d.sync += [rv.eq(vfirst), k.eq(1)]
+                m.next = "RN1"
+            with m.State("RN1"):
+                with m.If(rv == 0):
+                    m.d.sync += ctr.eq(k - 1)
+                    m.next = "AN2"
+                with m.Else():
+                    m.d.comb += [sp_w.addr.eq(rv), sp_w.data.eq(k), sp_w.en.eq(1),
+                                 nx_r.addr.eq(rv)]
+                    with m.If(rv == search):
+                        m.d.sync += search_stamp.eq(k)
+                    m.d.sync += k.eq(k + 1)
+                    m.next = "RN2"
+            with m.State("RN2"):
+                m.d.sync += rv.eq(nx_r.data)
+                m.next = "RN1"
+
+            # ---- trail walk to the next seen literal ----
+            with m.State("AW0"):
+                m.d.comb += tr_r.addr.eq(idx)
+                m.next = "AW1"
+            with m.State("AW1"):
+                m.d.sync += alit.eq(tr_r.data)
+                m.d.comb += sn_r.addr.eq(var(tr_r.data))
+                m.next = "AW2"
+            with m.State("AW2"):
+                m.d.sync += idx.eq(idx - 1)
+                with m.If(~sn_r.data):
+                    m.next = "AW0"
+                with m.Else():
+                    m.d.sync += [plit.eq(alit), first.eq(0)]
+                    m.d.comb += [sn_w.addr.eq(var(alit)), sn_w.data.eq(0), sn_w.en.eq(1)]
+                    with m.If(pathc == 1):
+                        m.d.sync += uip.eq(alit ^ 1)
+                        m.next = "AF0"
+                    with m.Else():
+                        m.d.sync += pathc.eq(pathc - 1)
+                        m.d.comb += rs_r.addr.eq(var(alit))
+                        m.next = "AW3"
+            with m.State("AW3"):
+                m.d.sync += c.eq(rs_r.data)
+                m.next = "AN0"
+
+            # ---- finish: write learned clause, clear seen, attach ----
+            with m.State("AF0"):
+                st_write(top + 3, uip)
+                with m.If(lcnt == 1):
+                    m.d.sync += [target.eq(0), bt_ret.eq(RET_UNIT)]
+                    m.next = "BT0"
+                with m.Else():
+                    m.next = "AF1"
+            with m.State("AF1"):
+                st_write(top + 4, maxlit)
+                m.next = "AF2"
+            with m.State("AF2"):
+                st_write(top + 3 + maxidx, buf1)
+                m.next = "AF3"
+            with m.State("AF3"):
+                st_write(top, Cat(lcnt[:VB], C(1, 1)))
+                m.d.sync += k.eq(1)
+                m.next = "CS0"
+            with m.State("CS0"):
+                with m.If(k == lcnt):
+                    m.d.comb += hd_r.addr.eq(uip)
+                    m.next = "AL1"
+                with m.Else():
+                    m.d.comb += st_r.addr.eq(top + 3 + k)
+                    m.d.sync += k.eq(k + 1)
+                    m.next = "CS1"
+            with m.State("CS1"):
+                m.d.comb += [sn_w.addr.eq(var(sd)), sn_w.data.eq(0), sn_w.en.eq(1)]
+                m.next = "CS0"
+            with m.State("AL1"):
+                st_write(top + 1, hd)
+                hd_write(uip, Cat(C(0, 1), top[:AB]))
+                m.d.comb += hd_r.addr.eq(maxlit)
+                m.next = "AL2"
+            with m.State("AL2"):
+                st_write(top + 2, hd)
+                hd_write(maxlit, Cat(C(1, 1), top[:AB]))
+                m.d.sync += [lc.eq(top), top.eq(top + 3 + lcnt), target.eq(maxlvl),
+                             bt_ret.eq(RET_LEARN)]
+                m.next = "BT0"
+
+            # ======== backtrack to `target` ========
+            with m.State("BT0"):
+                with m.If(trail_sz == 0):
+                    m.next = "BTDONE"
+                with m.Else():
+                    m.d.comb += tr_r.addr.eq(trail_sz - 1)
+                    m.next = "BT1"
+            with m.State("BT1"):
+                m.d.sync += alit.eq(tr_r.data)
+                m.d.comb += [vi_r.addr.eq(var(tr_r.data)), sp_r.addr.eq(var(tr_r.data))]
+                m.next = "BT2"
+            with m.State("BT2"):
+                with m.If(v_level <= target):
+                    m.next = "BTDONE"
+                with m.Else():
+                    m.d.comb += [vi_w.addr.eq(var(alit)), vi_w.data.eq(0), vi_w.en.eq(1),
+                                 ph_w.addr.eq(var(alit)), ph_w.data.eq(v_value), ph_w.en.eq(1)]
+                    with m.If(sp_r.data > search_stamp):
+                        m.d.sync += [search.eq(var(alit)), search_stamp.eq(sp_r.data)]
+                    m.d.sync += trail_sz.eq(trail_sz - 1)
+                    m.next = "BT0"
+            with m.State("BTDONE"):
+                m.d.sync += [qhead.eq(trail_sz), dl.eq(target)]
+                with m.Switch(bt_ret):
+                    with m.Case(RET_LEARN):
+                        assign(uip, lc, target)
+                        m.next = "PROP"
+                    with m.Case(RET_UNIT):
+                        assign(uip, 0, 0)
+                        m.next = "PROP"
+                    with m.Default():
+                        m.next = "DS"
+
+            # ======== restart check ========
+            with m.State("RC"):
+                with m.If(since >= Cat(C(0, 8), lv)):
+                    m.d.sync += [since.eq(0), target.eq(0), bt_ret.eq(RET_RESTART)]
+                    with m.If((lu & (~lu + 1)) == lv):
+                        m.d.sync += [lu.eq(lu + 1), lv.eq(1)]
+                    with m.Else():
+                        m.d.sync += lv.eq(lv << 1)
+                    m.next = "BT0"
+                with m.Else():
+                    m.next = "DS"
+
+            # ======== decide ========
+            with m.State("DS"):
+                m.d.sync += dv.eq(search)
+                m.next = "D0"
+            with m.State("D0"):
+                with m.If(dv == 0):
+                    m.d.sync += result.eq(1)
+                    m.next = "DONE"
+                with m.Else():
+                    m.d.comb += [vi_r.addr.eq(dv), pv_r.addr.eq(dv), sp_r.addr.eq(dv),
+                                 ph_r.addr.eq(dv)]
+                    m.next = "D1"
+            with m.State("D1"):
+                with m.If(v_assigned):
+                    m.d.sync += dv.eq(pv_r.data)
+                    m.next = "D0"
+                with m.Else():
+                    m.d.sync += [search.eq(dv), search_stamp.eq(sp_r.data),
+                                 decisions.eq(decisions + 1), dl.eq(dl + 1)]
+                    assign(Cat(~ph_r.data, dv), 0, dl + 1)
+                    m.next = "PROP"
+
+            # ======== results ========
+            with m.State("DONE"):
+                m.d.comb += [self.done.eq(1), vi_r.addr.eq(self.model_addr[:VB] + 1)]
+            with m.State("REJECT"):
+                m.d.comb += self.rejected.eq(1)
+
+        m.d.comb += self.model_val.eq(v_value)
+        return m
 
 
 class Solver(Elaboratable):
-    # Largest instance you can hold. Set these honestly.
-    max_vars = 0
-    max_clauses = 0
-    max_lits = 0
+    # Largest instance we can hold (the store may still overflow -> REJECTED).
+    max_vars = NVAR - 1
+    max_clauses = 16384
+    max_lits = 60000
 
-    def __init__(self):
+    def __init__(self, depth=DEPTH):
+        self.depth = depth
         # From the shell.
         self.start = Signal()
         self.abort = Signal()
@@ -76,17 +667,24 @@ class Solver(Elaboratable):
         self.result = Signal(2)
         self.info = Signal(32)
         self.model_val = Signal()
+        self.core = Core(depth)
 
     def elaborate(self, platform):
         m = Module()
-
-        # TODO: replace this placeholder with your solver.
+        core = self.core
+        m.submodules.core = ResetInserter({"sync": self.abort})(core)
         m.d.comb += [
-            self.idle.eq(1),
-            self.load_ready.eq(1),
-            self.result.eq(0),  # unknown: give up
-            self.info.eq(0),
+            core.start.eq(self.start & ~self.abort),
+            core.nvars.eq(self.nvars),
+            core.load_valid.eq(self.load_valid & ~self.abort),
+            core.load_data.eq(self.load_data),
+            core.model_addr.eq(self.model_addr),
+            self.idle.eq(core.idle),
+            self.load_ready.eq(core.load_ready),
+            self.done.eq(core.done),
+            self.rejected.eq(core.rejected),
+            self.result.eq(core.result),
+            self.info.eq(core.info),
+            self.model_val.eq(core.model_val),
         ]
-        m.d.sync += self.done.eq(self.start)
-
         return m
