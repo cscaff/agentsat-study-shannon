@@ -218,7 +218,8 @@ class Core(Elaboratable):
             return v_assigned & (v_value ^ lit[0])
 
         # ---------------- FSM ----------------
-        with m.FSM(init="LD_IDLE"):
+        with m.FSM(init="LD_IDLE") as fsm:
+            self.fsm = fsm
             # ======== load ========
             with m.State("LD_IDLE"):
                 m.d.comb += [self.idle.eq(1), self.load_ready.eq(1)]

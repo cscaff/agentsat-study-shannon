@@ -77,6 +77,9 @@ main hardware debugging tool.
   stamp_bits)) to exercise restarts, reduce, emergency reduce, renumbering.
   tests/test_entry.py: Wishbone-level abort + second instance. Run: `pytest -n 4 tests/`
   (~8 min; pysim does ~1.5K cycles/s, so only small CNFs).
+- Board run 2026-12-04 (commit 7980b8d, 50 MHz, tools/board_run.py): 10/10 correct on
+  MRB0-196,102,100,083,066,062,061,058,MRB1-7c20 (+052 UNKNOWN at 60 s limit, 159 REJECTED).
+  HW cycles ~1.3x model/cdcl est_cycles (e.g. MRB0-062 137.7M vs 102.4M).
 
 ## Team (current session)
 - lead (me): coordination, submissions, LOG.md, NOTES.md.
