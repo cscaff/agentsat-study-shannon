@@ -269,7 +269,7 @@ static FILE *open_input(const char *fn, int *ispipe) {
 
 
 /* ---- v2 proposal: probSAT prelude (docs/sls.md) ---- */
-static u64 SLS_FLIPS = 0, s_sls_flips; static int sls_ran;
+static u64 SLS_FLIPS = 0, s_sls_flips; static u64 SLS_WORDS = 0; static int SLS_NOSEED = 0, SLS_DRY = 0, SLS_ONLY = 0; static int sls_ran;
 static u32 rng_state;
 static inline u32 rng32(void) { u32 x = rng_state; x ^= x << 13; x ^= x >> 17; x ^= x << 5; return rng_state = x; }
 static const u32 SLS_W[16] = {65535,15716,6817,3769,2380,1635,1190,904,709,571,469,392,332,285,248,217};
@@ -287,7 +287,8 @@ static int sls_run(void) {
         for (long k = st0; k < nl; k++) mk[cl[k]] = 0;
         if (taut) nl = st0; else cs[++nc] = nl;
     }
-    if (top + nl + 3 * (u64)nc > STORE_WORDS) { free(cs); free(cl); free(mk); return 0; }
+    if (SLS_WORDS ? (2 * nl + 2 * (u64)nc > SLS_WORDS || nvars > 1023) : (top + nl + 3 * (u64)nc > STORE_WORDS)) { free(cs); free(cl); free(mk); return 0; }
+    if (SLS_DRY) { STORE_WORDS -= nl + 3 * nc; free(cs); free(cl); free(mk); return 0; }
     sls_ran = 1;
     int *oc = calloc(L2 + 1, sizeof(int)), *occ = malloc(sizeof(int) * (nl + 1)), *op = malloc(sizeof(int) * (L2 + 1));
     for (long k = 0; k < nl; k++) oc[cl[k] + 1]++;
@@ -319,7 +320,7 @@ static int sls_run(void) {
         s_sls_cyc += 2;
     }
     int sat = nu == 0;
-    for (int v = 1; v <= nvars; v++) { if (sat) val[v] = a[v] ? 1 : -1; phase[v] = a[v]; }
+    for (int v = 1; v <= nvars; v++) { if (sat) val[v] = a[v] ? 1 : -1; if (!SLS_NOSEED) phase[v] = a[v]; }
     free(cs); free(cl); free(mk); free(oc); free(occ); free(op); free(a); free(nt); free(ul); free(up);
     return sat;
 }
@@ -336,7 +337,7 @@ int main(int argc, char **argv) {
             case 'L': LUBY_UNIT = x; break; case 'R': REDUCE_FIRST = x; break;
             case 'I': REDUCE_INC = x; break; case 'S': STORE_WORDS = x; break;
             case 'V': RESERVE = x; break; case 'P': POLICY = x; break; case 'M': MINIMIZE = x; break;
-            case 'G': EMA = x; break; case 'F': SLS_FLIPS = x; break; case 'T': TIER2 = x; break;
+            case 'G': EMA = x; break; case 'F': SLS_FLIPS = x; break; case 'Z': SLS_NOSEED = x; break; case 'X': SLS_ONLY = x; break; case 'Y': SLS_DRY = x; break; case 'W': SLS_WORDS = x; break; case 'T': TIER2 = x; break;
             default: fprintf(stderr, "bad option %s\n", argv[i - 1]); return 2;
             }
         } else if (!strcmp(argv[i], "-t")) trace = 1;
@@ -399,7 +400,9 @@ int main(int argc, char **argv) {
     }
     if (empty) { result = 2; goto done; }
     rng_state = 0x2545F491u;
-    if (SLS_FLIPS && sls_run()) { result = 1; goto check; }
+    if (SLS_DRY) sls_run();
+    else if (SLS_FLIPS && sls_run()) { result = 1; goto check; }
+    if (SLS_ONLY) { result = 0; goto done; }
     trail_size = qhead = dlevel = 0;
     for (int i = 0; i < nunits; i++) {
         int u = units[i];

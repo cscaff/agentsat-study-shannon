@@ -1,18 +1,50 @@
-# SLS prelude (v2 proposal, owner `ref`)
+# SLS engine alongside CDCL (v2 proposal, owner `ref`)
 
-A probSAT local search that runs before CDCL. It can only prove SAT. The C reference is
+A probSAT local search that runs alongside CDCL (concurrently, or time-sliced with it). It can only prove SAT. The C reference is
 `sls_run()` in model/cdcl.c (option `-F <SLS_FLIPS>`); hardware must match it exactly
 (same flips, same assignment). Motivation (public set, 100M flips): SLS solves 11/70
 including MRB0-034/035/036/112 that CDCL v1 does not solve in 200 s, and solves several
 random 3-SAT instances 100-1000x faster than CDCL.
 
-## 1. When it runs
+## 1. When it runs (revised after the hybrid experiments)
 
-After load (CDCL clause store filled with the originals, units remembered) and before
-the level-0 unit assignment / VMTF init. It runs iff `SLS_FLIPS > 0` and
-`store_top + NL + 3*NC <= STORE_WORDS`, where NC/NL are the number of clauses / literals
-after load-time dedupe and tautology removal, units included (len-1 clauses count).
-Otherwise it is skipped and CDCL starts as in v1.
+Measured: a fixed SLS prelude followed by CDCL is a bad trade (a 10M-flip prelude misses
+MRB0-036/112, which need 15-60M flips depending on the seed, and a 100M prelude costs
+every CDCL-only instance ~60 s). Seeding CDCL phases with the SLS assignment made CDCL
+slower (MRB0-061: 2.8 s -> 75 s), so there is NO phase handoff.
+
+Design: after load, if `store_top + NL + 3*NC <= STORE_WORDS` (NC/NL = clauses /
+literals after load-time dedupe and tautology removal, units included), the SLS region
+`[STORE_WORDS - (NL + 3*NC), STORE_WORDS)` is reserved and CDCL runs exactly as v1 but
+with `STORE_WORDS_cdcl = STORE_WORDS - (NL + 3*NC)` (emergency reduce threshold).
+Both engines then run until either finishes: CDCL with SAT/UNSAT, or SLS with SAT
+(nu == 0). There is no flip limit. The two engines share no state, so each one's
+trajectory (CDCL conflicts/decisions/props; SLS flips) is independent of how they are
+interleaved: concurrently on separate memory ports, or time-sliced (e.g. alternate
+every 2^16 cycles by the design's own cycle counter — fine for determinism since
+the slicing is a fixed function of cycles). Only the finish time depends on it.
+If the SLS region does not fit, CDCL runs alone exactly as v1.
+
+Variant A (dedicated SLS memory, e.g. 16K x 18-bit words + 2K-entry ocstart ~ 18 BRAM):
+fit test `2*NL + 2*NC <= 16384 and nvars <= 1023` (CLS + OCC + packed NT|UP + UL);
+CDCL is then exactly v1 (store untouched). Covers all public random 3-SAT instances.
+C model: `cdcl -X 1 -W 16384 -F N`.
+
+Estimated public-set results (est cycles @50 MHz, 200 s; bench/hybrid.py):
+
+| design | solved | PAR-2 |
+|---|---|---|
+| CDCL v1 alone | 12/70 | 332.9 |
+| shared store, time-sliced 1:1 (no extra BRAM) | 14/70 | 322.1 |
+| shared store, concurrent (needs a free store port) | 15/70 | 317.0 |
+| variant A dedicated memory, concurrent (~18 BRAM) | 15/70 | 317.0 |
+
+SLS adds MRB0-034/035/036 (unsolved by CDCL) and makes 047/052/058/7c20 near-instant.
+MRB0-112 (SLS-solvable, ~36M flips) needs 2NL+2NC = 45K words: out of reach.
+Recommendation: shared store + concurrent if a store port is free, else time-sliced.
+
+C model: `cdcl -Y 1` = CDCL with the reduced store; `cdcl -X 1 -F N` = SLS alone with
+a flip cap (est cycles reported); combine offline (bench/hybrid.py).
 
 ## 2. Memory (no extra BRAM)
 
@@ -27,8 +59,7 @@ which CDCL does not use until it learns its first clause:
 | UL/UP | 2*NC | unsat-clause list and position of each clause in it |
 
 (The 3*NC in the fit test covers NT/UL/UP or the clause address table; hw may pack
-differently as long as the fit test is unchanged.) Assignment `a[v]` uses the CDCL
-`phase[]` bits.
+differently as long as the fit test is unchanged.) Assignment `a[v]` is a separate nvars-bit array (not the CDCL phases).
 
 Clause indices are 0..NC-1 in load order of the clauses that survive dedupe/tautology
 removal (units included). Literal order within a clause is the load order after dedupe
@@ -59,8 +90,7 @@ while nu > 0 and flips < SLS_FLIPS:
    for d in OCC[new true lit of v] (ascending): if NT[d]++ == 0: remove d from UL
        (remove: p = UP[d]; UL[p] = UL[--nu]; UP[UL[p]] = p)
    for d in OCC[new false lit of v] (ascending): if --NT[d] == 0: UP[d]=nu; UL[nu++]=d
-if nu == 0: SAT, model = a
-else: phase[v] = a[v] for all v; continue with CDCL v1 (units, VMTF init, search)
+if nu == 0: SAT, model = a   (flip cap exists only in the C model)
 ```
 
 W (poly break, cb = 2.06, `round(65535*(1+b)^-2.06)`):
@@ -78,5 +108,4 @@ per variable incrementally) as long as the result is identical.
 
 ## 6. Parameters
 
-`SLS_FLIPS` (proposed 30M, i.e. ~25 s at 50 MHz worst case) — final value after the
-70-instance hybrid run (see bench/).
+None besides the slicing ratio (proposed 1:1 if time-sliced).
