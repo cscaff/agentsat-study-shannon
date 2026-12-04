@@ -16,14 +16,20 @@ def run(name, limit):
     st = s.accum_stats(); s.delete()
     return name, {True: 'SAT', False: 'UNSAT', None: 'UNKNOWN'}[r], st.get('conflicts', ''), round(dt, 2)
 
+def run2(a): return run(*a)
+
 if __name__ == '__main__':
     limit = float(sys.argv[1]); p = os.path.join(os.path.dirname(__file__), 'ground_truth.csv')
     rows = list(csv.DictReader(open(p)))
     todo = [r['name'] for r in rows if r['result'] == 'UNKNOWN']
-    with mp.Pool(4) as pool: res = {x[0]: x[1:] for x in pool.starmap(run, [(n, limit) for n in todo])}
-    for r in rows:
-        cr, cc, cs = res.get(r['name'], ('', '', ''))
+    res = {}
+    def save():
+      for r in rows:
+        cr, cc, cs = res.get(r['name'], (r.get('cadical_result', ''), r.get('cadical_conflicts', ''), r.get('cadical_seconds', '')))
         r['cadical_result'], r['cadical_conflicts'], r['cadical_seconds'] = cr, cc, cs
         if r['result'] == 'UNKNOWN' and cr in ('SAT', 'UNSAT'): r['result'] = cr
-    with open(p, 'w', newline='') as f:
+      with open(p, 'w', newline='') as f:
         w = csv.DictWriter(f, fieldnames=list(rows[0].keys())); w.writeheader(); w.writerows(rows)
+    with mp.Pool(int(sys.argv[2]) if len(sys.argv) > 2 else 4) as pool:
+        for x in pool.imap_unordered(run2, [(n, limit) for n in todo]):
+            res[x[0]] = x[1:]; save(); print(*x, flush=True)
