@@ -15,7 +15,8 @@
 #define NIL 0xFFFFu
 typedef uint32_t u32; typedef uint64_t u64;
 
-static int LUBY_UNIT = 256, REDUCE_FIRST = 2000, REDUCE_INC = 300, POLICY = 2, MINIMIZE = 0;
+static int LUBY_UNIT = 256, REDUCE_FIRST = 2000, REDUCE_INC = 300, POLICY = 2, MINIMIZE = 0, EMA = 0, TIER2 = 6;
+static int last_lbd; static u64 ema_fast, ema_slow;
 static u32 STORE_WORDS = 61440, RESERVE = 0, LOAD_SLACK = 1024;
 static int MAX_VARS = 4092;
 static int trace = 0;
@@ -40,7 +41,7 @@ static int *orig; static long orign;
 /* ---- stats / cost model ---- */
 static u64 s_conf, s_dec, s_prop, s_visit, s_keep, s_scan, s_move, s_imply, s_learnlits,
            s_anaclauses, s_analits, s_trailwalk, s_bumps, s_unassign, s_pickwalk, s_reduces,
-           s_reduce_words, s_reduce_lits, s_restarts, s_minimized, s_dequeue, s_emerg;
+           s_reduce_words, s_reduce_lits, s_restarts, s_minimized, s_dequeue, s_emerg, s_sls_cyc;
 static u64 cyc;
 
 #define HDR(c) st[(c)]
@@ -174,7 +175,7 @@ static int analyze(u32 confl) {
     int lbd = 0;
     for (int i = 0; i < outn; i++) { int lv = level[out[i] >> 1]; if (!lvlmark[lv]) { lvlmark[lv] = 1; lbd++; } }
     for (int i = 0; i < outn; i++) lvlmark[level[out[i] >> 1]] = 0;
-    glue_flag = lbd <= 2;
+    glue_flag = lbd <= 2; last_lbd = lbd > 15 ? 15 : lbd;
     /* bump in seen order, then clear seen */
     for (int i = 0; i < seen_n0; i++) if (bump(seen_list[i]) < 0) return -1;
     for (int i = 0; i < seen_n; i++) seen[seen_list[i]] = 0;
@@ -219,6 +220,8 @@ static void reduce(void) {
             else if (POLICY == 1) keep = !sat && (GLUE(src) || i >= n / 2);
             else if (POLICY == 2) keep = !sat && ((GLUE(src) && USED(src)) || i >= n / 2);
             else if (POLICY == 4) keep = !sat && i >= n / 2;
+            else if (POLICY == 5) { int lb = (HDR(src) >> 15) & 15;
+                keep = !sat && (lb <= 2 || (lb <= TIER2 && USED(src)) || i >= n / 2); }
             else /* 3 */ keep = !sat && (GLUE(src) || (USED(src) && i >= n / 4) || i >= n / 2);
             i++;
         } else keep = !sat;
@@ -251,7 +254,7 @@ static u64 cost(void) {
          + 1 * s_pickwalk + 3 * s_dec
          + 3 * s_conf + 2 * s_learnlits /* learned clause: store write + watch push + LBD */
          + 2 * s_reduce_words + s_reduce_lits + 0 /* copy + sat check */
-         + 6 * s_reduces * (u64)nvars;  /* head clears + rebuild (approx) */
+         + 6 * s_reduces * (u64)nvars + s_sls_cyc;  /* head clears + rebuild (approx) */
 }
 
 /* ---- input ---- */
@@ -262,6 +265,63 @@ static FILE *open_input(const char *fn, int *ispipe) {
         *ispipe = 1; return popen(cmd, "r");
     }
     *ispipe = 0; return fopen(fn, "r");
+}
+
+
+/* ---- v2 proposal: probSAT prelude (docs/sls.md) ---- */
+static u64 SLS_FLIPS = 0, s_sls_flips; static int sls_ran;
+static u32 rng_state;
+static inline u32 rng32(void) { u32 x = rng_state; x ^= x << 13; x ^= x >> 17; x ^= x << 5; return rng_state = x; }
+static const u32 SLS_W[16] = {65535,15716,6817,3769,2380,1635,1190,904,709,571,469,392,332,285,248,217};
+/* returns 1 if all clauses satisfied (val[] := assignment), else seeds phase[] */
+static int sls_run(void) {
+    int N = nvars + 1, L2 = 2 * N;
+    int *cs = malloc(sizeof(int) * (ncls_in + 2)), *cl = malloc(sizeof(int) * (orign + 1)), nc = 0; long nl = 0;
+    unsigned char *mk = calloc(L2, 1);
+    cs[0] = 0;
+    for (long i = 0; i < orign;) {
+        long st0 = nl; int taut = 0;
+        for (; orig[i]; i++) { int x = orig[i]; int l = x > 0 ? 2 * x : -2 * x + 1;
+            if (mk[l]) continue; if (mk[l ^ 1]) taut = 1; mk[l] = 1; cl[nl++] = l; }
+        i++;
+        for (long k = st0; k < nl; k++) mk[cl[k]] = 0;
+        if (taut) nl = st0; else cs[++nc] = nl;
+    }
+    if (top + nl + 3 * (u64)nc > STORE_WORDS) { free(cs); free(cl); free(mk); return 0; }
+    sls_ran = 1;
+    int *oc = calloc(L2 + 1, sizeof(int)), *occ = malloc(sizeof(int) * (nl + 1)), *op = malloc(sizeof(int) * (L2 + 1));
+    for (long k = 0; k < nl; k++) oc[cl[k] + 1]++;
+    for (int l = 0; l < L2; l++) oc[l + 1] += oc[l];
+    memcpy(op, oc, sizeof(int) * (L2 + 1));
+    for (int c = 0; c < nc; c++) for (int k = cs[c]; k < cs[c + 1]; k++) occ[op[cl[k]]++] = c;
+    unsigned char *a = calloc(N, 1); int *nt = calloc(nc, sizeof(int)), *ul = malloc(sizeof(int) * nc), *up = malloc(sizeof(int) * nc), nu = 0;
+    for (int v = 1; v <= nvars; v++) a[v] = rng32() & 1;
+    s_sls_cyc += 2 * nvars + 2 * nl;
+    #define LTRUE(l) (a[(l) >> 1] == !((l) & 1))
+    for (int c = 0; c < nc; c++) { for (int k = cs[c]; k < cs[c + 1]; k++) if (LTRUE(cl[k])) nt[c]++;
+        if (!nt[c]) { up[c] = nu; ul[nu++] = c; } }
+    u32 w[4096]; int cand[4096];
+    while (nu && s_sls_flips < SLS_FLIPS) {
+        int c = ul[((u64)rng32() * (u32)nu) >> 32]; u32 sum = 0; int n = 0;
+        s_sls_cyc += 2;
+        for (int k = cs[c]; k < cs[c + 1]; k++) {
+            int l = cl[k] ^ 1; int br = 0;               /* l = the currently true literal of var */
+            for (int j = oc[l]; j < oc[l + 1]; j++) { s_sls_cyc++; if (nt[occ[j]] == 1) br++; }
+            s_sls_cyc += 1;
+            cand[n] = cl[k] >> 1; w[n] = SLS_W[br > 15 ? 15 : br]; sum += w[n]; n++;
+        }
+        u32 r = (u32)(((u64)rng32() * sum) >> 32); int i = 0;
+        while (i < n - 1 && r >= w[i]) { r -= w[i]; i++; }
+        int v = cand[i]; a[v] ^= 1; s_sls_flips++;
+        int tl = 2 * v + (a[v] ? 0 : 1), fl = tl ^ 1;
+        for (int j = oc[tl]; j < oc[tl + 1]; j++) { int d = occ[j]; s_sls_cyc++; if (nt[d]++ == 0) { int p = up[d]; ul[p] = ul[--nu]; up[ul[p]] = p; } }
+        for (int j = oc[fl]; j < oc[fl + 1]; j++) { int d = occ[j]; s_sls_cyc++; if (--nt[d] == 0) { up[d] = nu; ul[nu++] = d; } }
+        s_sls_cyc += 2;
+    }
+    int sat = nu == 0;
+    for (int v = 1; v <= nvars; v++) { if (sat) val[v] = a[v] ? 1 : -1; phase[v] = a[v]; }
+    free(cs); free(cl); free(mk); free(oc); free(occ); free(op); free(a); free(nt); free(ul); free(up);
+    return sat;
 }
 
 static const char *res_name[] = {"UNKNOWN", "SAT", "UNSAT", "REJECTED"};
@@ -276,6 +336,7 @@ int main(int argc, char **argv) {
             case 'L': LUBY_UNIT = x; break; case 'R': REDUCE_FIRST = x; break;
             case 'I': REDUCE_INC = x; break; case 'S': STORE_WORDS = x; break;
             case 'V': RESERVE = x; break; case 'P': POLICY = x; break; case 'M': MINIMIZE = x; break;
+            case 'G': EMA = x; break; case 'F': SLS_FLIPS = x; break; case 'T': TIER2 = x; break;
             default: fprintf(stderr, "bad option %s\n", argv[i - 1]); return 2;
             }
         } else if (!strcmp(argv[i], "-t")) trace = 1;
@@ -337,6 +398,8 @@ int main(int argc, char **argv) {
         }
     }
     if (empty) { result = 2; goto done; }
+    rng_state = 0x2545F491u;
+    if (SLS_FLIPS && sls_run()) { result = 1; goto check; }
     trail_size = qhead = dlevel = 0;
     for (int i = 0; i < nunits; i++) {
         int u = units[i];
@@ -366,7 +429,7 @@ int main(int argc, char **argv) {
                         learned_since_reduce = 0; reduce_limit += REDUCE_INC;
                         if (top + outn + 3 > STORE_WORDS) { result = 0; info = 2; break; }
                     }
-                    u32 c = top; st[c] = outn | (1u << 12) | ((u32)glue_flag << 13);
+                    u32 c = top; st[c] = outn | (1u << 12) | ((u32)glue_flag << 13) | ((u32)last_lbd << 15);
                     for (int k = 0; k < outn; k++) LIT(c, k) = out[k];
                     top += outn + 3; n_learned++;
                     push_watch(c, 0, out[0]); push_watch(c, 1, out[1]);
@@ -374,13 +437,14 @@ int main(int argc, char **argv) {
                     if (!emergency) assign(out[0], bt_level, c);
                 }
                 s_conf++; restart_count++;
+                { u64 x = (u64)last_lbd << 16; ema_fast += (x >> 5) - (ema_fast >> 5); ema_slow += (x >> 12) - (ema_slow >> 12); }
                 if (trace) printf("k %llu %d %d %d %08x\n", (unsigned long long)s_conf,
                                   (out[0] & 1) ? -(out[0] >> 1) : (out[0] >> 1), outn, bt_level, learn_hash);
                 if (s_conf >= conflict_cap) { result = 0; info = 9; break; }
                 if ((s_conf & 255) == 0 && cost() >= cycle_cap) { result = 0; info = 9; break; }
                 continue;
             }
-            if (restart_count >= restart_limit) {
+            if (EMA ? (restart_count >= 50 && s_conf > 4096 && ema_fast * 4 > ema_slow * 5) : restart_count >= restart_limit) {
                 backtrack(0); restart_count = 0; s_restarts++;
                 if ((lu & (0 - lu)) == lv) { lu++; lv = 1; } else lv *= 2;
                 restart_limit = lv * LUBY_UNIT;
@@ -399,6 +463,7 @@ int main(int argc, char **argv) {
             assign(l, dlevel, NIL);
         }
     }
+check:
     if (result == 1) {
         /* verify model against the original clauses */
         long i = 0; int ok = 1;
@@ -413,10 +478,10 @@ int main(int argc, char **argv) {
 done:
     cyc = cost();
     printf("res=%s info=%d conflicts=%llu decisions=%llu props=%llu visits=%llu scans=%llu moves=%llu "
-           "restarts=%llu emerg=%llu reduces=%llu learnlits=%llu top=%u est_cycles=%llu est_s50=%.3f\n",
+           "sls_flips=%llu restarts=%llu emerg=%llu reduces=%llu learnlits=%llu top=%u est_cycles=%llu est_s50=%.3f\n",
            res_name[result], info, (unsigned long long)s_conf, (unsigned long long)s_dec,
            (unsigned long long)s_prop, (unsigned long long)s_visit, (unsigned long long)s_scan,
-           (unsigned long long)s_move, (unsigned long long)s_restarts, (unsigned long long)s_emerg, (unsigned long long)s_reduces,
+           (unsigned long long)s_move, (unsigned long long)s_sls_flips, (unsigned long long)s_restarts, (unsigned long long)s_emerg, (unsigned long long)s_reduces,
            (unsigned long long)s_learnlits, top, (unsigned long long)cyc, cyc / 50e6);
     return 0;
 }

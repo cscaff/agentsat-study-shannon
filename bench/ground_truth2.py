@@ -1,4 +1,4 @@
-"""Second pass: cadical195 on instances still UNKNOWN in ground_truth.csv; updates result,
+"""Second pass: a second solver (GT_SOLVER, default maplechrono) on instances still UNKNOWN in ground_truth.csv; updates result,
 adds cadical_result/cadical_conflicts/cadical_seconds columns. usage: ground_truth2.py LIMIT"""
 import sys, os, csv, multiprocessing as mp
 sys.path.insert(0, os.path.dirname(__file__))
@@ -8,7 +8,7 @@ import threading, time
 
 def run(name, limit):
     nv, cls = g.parse(f'/srv/instances/{name}.cnf.xz')
-    s = Solver(name='cadical195', bootstrap_with=cls)
+    s = Solver(name=os.environ.get('GT_SOLVER', 'maplechrono'), bootstrap_with=cls, use_timer=True)
     t = threading.Timer(limit, s.interrupt); t.start()
     t0 = time.time(); r = s.solve_limited(expect_interrupt=True); dt = time.time() - t0; t.cancel()
     if r is True:
