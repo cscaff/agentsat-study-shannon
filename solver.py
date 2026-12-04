@@ -302,6 +302,13 @@ class Core(Elaboratable):
             m.d.comb += [hd_w.addr.eq(hqa), hd_w.data.eq(hqd), hd_w.en.eq(1)]
             m.d.sync += hqv.eq(0)
 
+        # prefetch of the next trail literal and its watch-list head (during VB/VC)
+        pf_state = Signal(2)
+        pf_lit = Signal(LB)
+        pf_head = Signal(PB)
+        with m.If(pf_state == 2):
+            m.d.sync += [pf_head.eq(hd), pf_state.eq(3)]
+
         start_q = Signal()      # a START that arrives in LD_SCAN/LD_FIN is not lost
         m.d.sync += start_q.eq(start_q | self.start)
 
@@ -473,13 +480,22 @@ class Core(Elaboratable):
             #       binary -> imply/conflict. else start the 2-literal/cycle scan (SC).
             END_BIT, BIN_BIT = 17, 16
 
+            def list_end():
+                # watch list of f done: continue with the next trail literal, using the
+                # prefetched trail literal and list head when available
+                m.d.sync += [qhead.eq(qhead + 1), pf_state.eq(0)]
+                with m.If(pf_state == 3):
+                    m.d.sync += [f.eq(pf_lit ^ 1), prev.eq(NULL), cur.eq(pf_head)]
+                    m.next = "P3"
+                with m.Else():
+                    m.next = "PROP"
+
             def start_visit(ptr):
                 p = Signal(PB)
                 m.d.comb += p.eq(ptr)
                 m.d.sync += [cur.eq(p), c.eq(p[1:]), s.eq(p[0])]
                 with m.If(p == NULL):
-                    m.d.sync += qhead.eq(qhead + 1)
-                    m.next = "PROP"
+                    list_end()
                 with m.Else():
                     la = Signal(18)
                     m.d.comb += la.eq(p[1:] + 1 + p[0])
@@ -496,6 +512,7 @@ class Core(Elaboratable):
                 return ~vv[0] | (vv[1] ^ w[0])
 
             with m.State("PROP"):
+                m.d.sync += pf_state.eq(0)
                 with m.If(qbusy):
                     pass
                 with m.Elif(qhead == trail_sz):
@@ -511,8 +528,12 @@ class Core(Elaboratable):
                 m.d.sync += cur.eq(hd)          # registered: no BRAM -> adder -> BRAM path
                 m.next = "P3"
             with m.State("P3"):
-                start_visit(cur)
+                with m.If(~qbusy):              # queued writes of a move must land first
+                    start_visit(cur)
             with m.State("VB"):
+                with m.If((pf_state == 0) & (qhead + 1 < trail_sz)):
+                    m.d.comb += tr_r.addr.eq(qhead + 1)
+                    m.d.sync += pf_state.eq(1)
                 ow = Mux(lpar, dE, dO)
                 m.d.sync += [nxt.eq(Mux(lpar, dO, dE)[:PB]), other.eq(ow[:LB]),
                              obin.eq(ow[BIN_BIT])]
@@ -520,6 +541,9 @@ class Core(Elaboratable):
                 st_read2(c + 5, c + 6)
                 m.next = "VC"
             with m.State("VC"):
+                with m.If(pf_state == 1):
+                    m.d.comb += hd_r.addr.eq(tr_r.data ^ 1)
+                    m.d.sync += [pf_lit.eq(tr_r.data), pf_state.eq(2)]
                 # words of positions 2 (bank ~c0) and 3 (bank c0)
                 wa = Mux(c[0], dE, dO)
                 wb = Mux(c[0], dO, dE)
@@ -533,8 +557,7 @@ class Core(Elaboratable):
                     m.d.sync += [prev.eq(cur), cur.eq(nxt), c.eq(nxt[1:]), s.eq(nxt[0]),
                                  lpar.eq(nla[0])]
                     with m.If(nxt == NULL):
-                        m.d.sync += qhead.eq(qhead + 1)
-                        m.next = "PROP"
+                        list_end()
                     with m.Else():
                         m.next = "VB"
 
@@ -643,6 +666,7 @@ class Core(Elaboratable):
 
             # ======== conflict analysis ========
             with m.State("CONFL"):
+                m.d.sync += pf_state.eq(0)
                 with m.If(qbusy):
                     pass
                 with m.Elif(dl == 0):
