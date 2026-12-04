@@ -4,6 +4,12 @@ import pytest
 from simhelp import run_solver
 from hwmodel import Model
 
+# Small parameters so restarts, reduce and stamp renumbering happen in short runs.
+SMALL_HW = dict(depth=4096, reserve=1024, luby_shift=2, reduce_first=6, reduce_inc=2,
+                stamp_bits=7)
+SMALL_MODEL = dict(store_depth=4096, reserve=1024, restart_base=4, reduce_first=6,
+                   reduce_inc=2)
+
 
 def rnd_cnf(seed, nmin=3, nmax=40):
     r = random.Random(seed)
@@ -18,23 +24,30 @@ def rnd_cnf(seed, nmin=3, nmax=40):
     return n, cls
 
 
-def check(n, cls, **kw):
-    out = run_solver(n, cls, **kw)
+def check(n, cls, small=False, **kw):
+    out = run_solver(n, cls, params=SMALL_HW if small else {}, **kw)
     assert not out.get("timeout")
-    M = Model(n, cls)
+    M = Model(n, cls, **(SMALL_MODEL if small else {}))
     exp = M.solve()
     assert out["result"] == exp
     if exp == 1:
         a = set(out["model"])
         assert all(any(l in a for l in c) for c in cls)
-    assert (out["conflicts"], out["decisions"]) == (M.conflicts, M.decisions)
+    got = (out["conflicts"], out["decisions"], out["props"], out["reduces"])
+    assert got == (M.conflicts, M.decisions, M.props, M.reduces)
     return out
 
 
-@pytest.mark.parametrize("seed", range(40))
+@pytest.mark.parametrize("seed", range(20))
 def test_random(seed):
     n, cls = rnd_cnf(seed)
     check(n, cls)
+
+
+@pytest.mark.parametrize("seed", range(100, 120))
+def test_random_small_params(seed):
+    n, cls = rnd_cnf(seed, 20, 60)
+    check(n, cls, small=True)
 
 
 def test_trivial():

@@ -6,20 +6,25 @@ The authoritative spec is docs/algorithm.md; this mirrors the hardware.
 
 LEN_MASK = 0xFFF
 LEARNED = 1 << 12
-USED = 1 << 13
+GLUE = 1 << 13
+USED = 1 << 14
 
 
 class Model:
-    def __init__(self, nvars, clauses, store_depth=65536, restart_base=256,
-                 reduce_policy=None):
+    def __init__(self, nvars, clauses, store_depth=65536, reserve=8192, restart_base=256,
+                 reduce_first=2000, reduce_inc=300):
         self.n = n = nvars
         self.store = [0] * store_depth
         self.depth = store_depth
+        self.reserve = reserve
+        self.reduce_first, self.reduce_inc = reduce_first, reduce_inc
         self.restart_base = restart_base
+        self.reduces = 0
         self.result = None
         self.conflicts = self.decisions = self.props = 0
         # ---- load (dedupe, tautology, empty) ----
         top = 1
+        self.uw = 1     # words not counted by the spec's store_top (null word + units)
         self.empty = False
         for cl in clauses:
             lits = []
@@ -37,11 +42,13 @@ class Model:
                 self.empty = True
                 continue
             self.store[top] = len(lits)
+            if len(lits) == 1:
+                self.uw += 4
             for i, l in enumerate(lits):
                 self.store[top + 3 + i] = l
             top += 3 + len(lits)
         self.top = top
-        self.orig_top = top
+        self.rejected = top - self.uw > store_depth - reserve
 
     # value of literal: None unassigned, True/False
     def lval(self, lit):
@@ -152,22 +159,24 @@ class Model:
         st = self.store
         seen = self.seen
         learned = [None]
+        seen_list = []
         maxlvl, maxi = -1, 0
         pathc = 0
         idx = len(self.trail) - 1
         c = confl
         p = None
         while True:
-            st[c] |= USED
+            if st[c] & LEARNED:
+                st[c] |= USED
             ln = st[c] & LEN_MASK
             for i in range(ln):
                 lit = st[c + 3 + i]
                 v = lit >> 1
-                if p is not None and v == (p >> 1):
+                if p is not None and lit == p:
                     continue
                 if not seen[v] and self.level[v] > 0:
                     seen[v] = True
-                    self.bump(v)
+                    seen_list.append(v)
                     if self.level[v] == self.dl:
                         pathc += 1
                     else:
@@ -178,24 +187,57 @@ class Model:
                 idx -= 1
             p = self.trail[idx]
             idx -= 1
-            seen[p >> 1] = False
+            c = self.reason[p >> 1]
             pathc -= 1
             if pathc == 0:
                 break
-            c = self.reason[p >> 1]
         learned[0] = p ^ 1
-        for lit in learned[1:]:
-            seen[lit >> 1] = False
+        for v in seen_list:
+            seen[v] = False
+        for v in seen_list:
+            self.bump(v)
+        lbd = len({self.level[l >> 1] for l in learned})
         if len(learned) > 1:
             learned[1], learned[maxi] = learned[maxi], learned[1]
-            return learned, maxlvl
-        return learned, 0
+            return learned, maxlvl, lbd
+        return learned, 0, lbd
 
-    def glue(self, learned):
-        return min(15, len({self.level[l >> 1] for l in learned}))
+    def lit_true(self, lit):
+        return self.lval(lit) is True
+
+    def reduce(self):
+        st = self.store
+        n = self.nlearned
+        i = 0
+        dst = 1
+        src = 1
+        nl = 0
+        while src < self.top:
+            h = st[src]
+            ln = h & LEN_MASK
+            sat = any(self.lit_true(st[src + 3 + k]) for k in range(ln))
+            if h & LEARNED:
+                keep = not sat and bool((h & GLUE) or (h & USED) or i >= n // 2)
+                i += 1
+                nl += keep
+            else:
+                keep = not sat
+            if keep:
+                st[dst:dst + ln + 3] = st[src:src + ln + 3]
+                st[dst] &= ~USED
+                dst += ln + 3
+            src += ln + 3
+        self.top = dst
+        self.uw = 1
+        self.nlearned = nl
+        self.reduces += 1
+        assert self.attach_all()
 
     def solve(self, max_conflicts=None):
         n = self.n
+        if self.rejected:
+            self.result = -1
+            return -1
         if self.empty:
             self.result = 2
             return 2
@@ -207,37 +249,38 @@ class Model:
         self.trail = []
         self.qhead = 0
         self.dl = 0
-        # VMTF: first..last = n..1
         self.prev = [0] * (n + 2)
         self.next = [0] * (n + 2)
         self.stamp = [0] * (n + 1)
         for v in range(1, n + 1):
-            self.prev[v] = v + 1 if v < n else 0
-            self.next[v] = v - 1
-            self.stamp[v] = n + 1 - v
-        self.first, self.last = n, 1
-        self.search = 1
+            self.prev[v] = v - 1
+            self.next[v] = v + 1 if v < n else 0
+            self.stamp[v] = v
+        self.first, self.last = (1 if n else 0), n
+        self.search = n
         self.stamp_ctr = n
+        self.nlearned = 0
         if not self.attach_all():
             self.result = 2
             return 2
         lu, lv = 1, 1
         since = 0
+        lsr, rlimit = 0, self.reduce_first
         while True:
             confl = self.bcp()
             if confl:
-                self.conflicts += 1
-                since += 1
                 if self.dl == 0:
                     self.result = 2
                     return 2
-                learned, bj = self.analyze(confl)
+                self.conflicts += 1
+                since += 1
+                learned, bj, lbd = self.analyze(confl)
                 if len(learned) > 1:
                     c = self.top
                     if c + 3 + len(learned) > self.depth:
                         self.result = 0
                         return 0
-                    self.store[c] = len(learned) | LEARNED | (self.glue(learned) << 14)
+                    self.store[c] = len(learned) | LEARNED | (GLUE if lbd <= 2 else 0)
                     for i, l in enumerate(learned):
                         self.store[c + 3 + i] = l
                     for s in (0, 1):
@@ -245,6 +288,8 @@ class Model:
                         self.store[c + 1 + s] = self.head[lit]
                         self.head[lit] = (c << 1) | s
                     self.top = c + 3 + len(learned)
+                    self.nlearned += 1
+                    lsr += 1
                     self.backtrack(bj)
                     self.assign(learned[0], c)
                 else:
@@ -262,6 +307,11 @@ class Model:
                     lv = 1
                 else:
                     lv *= 2
+            if lsr >= rlimit or self.top - self.uw > self.depth - self.reserve:
+                self.backtrack(0)
+                self.reduce()
+                lsr = 0
+                rlimit += self.reduce_inc
             v = self.search
             while v and self.val[v] is not None:
                 v = self.prev[v]

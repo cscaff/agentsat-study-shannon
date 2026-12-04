@@ -3,8 +3,8 @@ from amaranth.sim import Simulator
 from solver import Solver
 
 
-def run_solver(nvars, clauses, depth=None, max_cycles=2_000_000, abort_first=False):
-    dut = Solver() if depth is None else Solver(depth)
+def run_solver(nvars, clauses, params={}, max_cycles=2_000_000, abort_first=False):
+    dut = Solver(**params)
     out = {}
 
     async def tb(ctx):
@@ -40,6 +40,8 @@ def run_solver(nvars, clauses, depth=None, max_cycles=2_000_000, abort_first=Fal
         out["info"] = ctx.get(dut.info)
         out["conflicts"] = ctx.get(dut.core.conflicts)
         out["decisions"] = ctx.get(dut.core.decisions)
+        out["props"] = ctx.get(dut.core.props)
+        out["reduces"] = ctx.get(dut.core.reduces)
         model = []
         if out["result"] == 1:
             for v in range(nvars):

@@ -24,12 +24,13 @@ AB = 16                 # store address bits
 PB = AB + 1             # watch pointer: (clause_addr << 1) | slot; 0 = null
 
 LEARNED_BIT = 12
-USED_BIT = 13
+GLUE_BIT = 13
+USED_BIT = 14
 
-# info codes
-INFO_STORE_FULL = 1
-INFO_LOAD_OVF = 2
-INFO_BAD_VAR = 3
+# info codes (docs/algorithm.md section 10)
+INFO_LOAD_OVF = 1
+INFO_STORE_FULL = 2
+INFO_BAD_VAR = 4
 
 
 def var(lit):
@@ -37,8 +38,14 @@ def var(lit):
 
 
 class Core(Elaboratable):
-    def __init__(self, depth=DEPTH):
+    def __init__(self, depth=DEPTH, reserve=8192, luby_shift=8, reduce_first=2000,
+                 reduce_inc=300, stamp_bits=16):
         self.depth = depth
+        self.reserve = reserve
+        self.luby_shift = luby_shift
+        self.reduce_first = reduce_first
+        self.reduce_inc = reduce_inc
+        self.stamp_bits = stamp_bits
         self.start = Signal()
         self.nvars = Signal(32)
         self.load_valid = Signal()
@@ -54,6 +61,8 @@ class Core(Elaboratable):
         # statistics (for tests)
         self.conflicts = Signal(32)
         self.decisions = Signal(32)
+        self.props = Signal(32)
+        self.reduces = Signal(16)
 
     def elaborate(self, platform):
         m = Module()
@@ -74,7 +83,9 @@ class Core(Elaboratable):
         tr_r, tr_w = mem("trail", LB, NVAR)
         pv_r, pv_w = mem("vprev", VB, NVAR)
         nx_r, nx_w = mem("vnext", VB, NVAR)
-        sp_r, sp_w = mem("stamp", 16, NVAR)
+        SW = self.stamp_bits
+        SMAX = (1 << SW) - 1
+        sp_r, sp_w = mem("stamp", SW, NVAR)
 
         sd = st_r.data
         hd = hd_r.data
@@ -98,6 +109,7 @@ class Core(Elaboratable):
         ovf = Signal()
         empty = Signal()
         badvar = Signal()
+        uw = Signal(18, init=1)     # store words not counted by the spec's store_top
 
         # solve
         top = Signal(18)
@@ -112,7 +124,7 @@ class Core(Elaboratable):
         ln = Signal(VB)
         i = Signal(VB + 2)
         p1v = Signal()
-        p1pos = Signal(VB)
+        p1pos = Signal(VB + 2)
         p2v = Signal()
         p2pos = Signal(VB)
         p2lit = Signal(LB)
@@ -141,8 +153,8 @@ class Core(Elaboratable):
         vfirst = Signal(VB)
         vlast = Signal(VB)
         search = Signal(VB)
-        search_stamp = Signal(16)
-        ctr = Signal(16)
+        search_stamp = Signal(SW)
+        ctr = Signal(SW)
         bv = Signal(VB)
         rv = Signal(VB)
         dv = Signal(VB)
@@ -150,17 +162,33 @@ class Core(Elaboratable):
         # backtrack
         target = Signal(VB)
         bt_ret = Signal(2)
-        RET_LEARN, RET_UNIT, RET_RESTART = 0, 1, 2
+        RET_LEARN, RET_UNIT, RET_RESTART, RET_REDUCE = 0, 1, 2, 3
 
         # restarts
         since = Signal(32)
         lu = Signal(32, init=1)
         lv = Signal(24, init=1)
 
+        # reduce
+        lsr = Signal(32)                    # learned since reduce
+        rlimit = Signal(32)
+        gc_attach = Signal()
+        nl = Signal(16)                     # learned clauses in the store
+        nlk = Signal(16)
+        li = Signal(16)
+        src = Signal(18)
+        dst = Signal(18)
+        hdr = Signal(18)
+        sat = Signal()
+        lvl1 = Signal(VB)
+        multi = Signal()
+        RES = self.reserve
+
         result = Signal(2)
         info = Signal(32)
         conflicts = self.conflicts
         decisions = self.decisions
+        props = self.props
 
         m.d.comb += [self.result.eq(result), self.info.eq(info)]
 
@@ -199,6 +227,8 @@ class Core(Elaboratable):
                         with m.Else():
                             with m.If(~ovf):
                                 st_write(cstart, wp - cstart - 3)
+                            with m.If(wp == cstart + 4):
+                                m.d.sync += uw.eq(uw + 4)
                             m.d.sync += [cstart.eq(wp), wp.eq(wp + 3)]
                     with m.Else():
                         with m.If((mag > self.nvars) | (mag >= NVAR)):
@@ -209,13 +239,14 @@ class Core(Elaboratable):
                 with m.Elif(self.start):
                     m.d.sync += [
                         top.eq(cstart), i.eq(0),
-                        vfirst.eq(nv), vlast.eq(Mux(nv == 0, 0, 1)),
-                        search.eq(Mux(nv == 0, 0, 1)), search_stamp.eq(nv), ctr.eq(nv),
+                        vfirst.eq(Mux(nv == 0, 0, 1)), vlast.eq(nv),
+                        search.eq(nv), search_stamp.eq(nv), ctr.eq(nv),
+                        rlimit.eq(self.reduce_first),
                     ]
                     with m.If(badvar):
                         m.d.sync += info.eq(INFO_BAD_VAR)
                         m.next = "REJECT"
-                    with m.Elif(ovf | (cstart + nv + 4 > D)):
+                    with m.Elif(ovf | (cstart - uw > D - RES) | (nv + 2 >= SMAX)):
                         m.d.sync += info.eq(INFO_LOAD_OVF)
                         m.next = "REJECT"
                     with m.Elif(empty):
@@ -255,9 +286,9 @@ class Core(Elaboratable):
                         vi_w.addr.eq(v), vi_w.data.eq(0), vi_w.en.eq(1),
                         sn_w.addr.eq(v), sn_w.data.eq(0), sn_w.en.eq(1),
                         ph_w.addr.eq(v), ph_w.data.eq(0), ph_w.en.eq(1),
-                        pv_w.addr.eq(v), pv_w.data.eq(Mux(v < nv, v + 1, 0)), pv_w.en.eq(1),
-                        nx_w.addr.eq(v), nx_w.data.eq(Mux(v == 0, 0, v - 1)), nx_w.en.eq(1),
-                        sp_w.addr.eq(v), sp_w.data.eq(nv + 1 - v), sp_w.en.eq(1),
+                        pv_w.addr.eq(v), pv_w.data.eq(Mux(v == 0, 0, v - 1)), pv_w.en.eq(1),
+                        nx_w.addr.eq(v), nx_w.data.eq(Mux(v < nv, v + 1, 0)), nx_w.en.eq(1),
+                        sp_w.addr.eq(v), sp_w.data.eq(v), sp_w.en.eq(1),
                     ]
                 m.d.sync += i.eq(i + 1)
                 with m.If(i == Cat(C(1, 1), nv)):
@@ -267,7 +298,11 @@ class Core(Elaboratable):
             # ======== attach original clauses ========
             with m.State("AT0"):
                 with m.If(c >= top):
-                    m.next = "PROP"
+                    m.d.sync += gc_attach.eq(0)
+                    with m.If(gc_attach):
+                        m.next = "DS"
+                    with m.Else():
+                        m.next = "PROP"
                 with m.Else():
                     m.d.comb += st_r.addr.eq(c)
                     m.next = "AT1"
@@ -387,6 +422,7 @@ class Core(Elaboratable):
             with m.State("NOREPL"):
                 with m.If(ounas):
                     assign(other, c, dl)
+                    m.d.sync += props.eq(props + 1)
                     m.d.sync += [prev.eq(cur), cur.eq(nxt)]
                     m.next = "VISIT"
                 with m.Else():
@@ -394,23 +430,21 @@ class Core(Elaboratable):
 
             # ======== conflict analysis ========
             with m.State("CONFL"):
-                m.d.sync += [conflicts.eq(conflicts + 1), since.eq(since + 1)]
                 with m.If(dl == 0):
                     m.d.sync += result.eq(2)
                     m.next = "DONE"
-                with m.Elif(top + nv + 4 > D):
-                    m.d.sync += [result.eq(0), info.eq(INFO_STORE_FULL)]
-                    m.next = "DONE"
                 with m.Else():
-                    m.d.sync += [pathc.eq(0), lcnt.eq(1), maxlvl.eq(0), maxidx.eq(1),
-                                 first.eq(1), idx.eq(trail_sz - 1)]
+                    m.d.sync += [conflicts.eq(conflicts + 1), since.eq(since + 1),
+                                 pathc.eq(0), lcnt.eq(1), maxlvl.eq(0), maxidx.eq(1),
+                                 first.eq(1), idx.eq(trail_sz - 1), multi.eq(0)]
                     m.next = "AN0"
             with m.State("AN0"):
                 m.d.comb += st_r.addr.eq(c)
                 m.next = "AN1"
             with m.State("AN1"):
                 m.d.sync += [ln.eq(sd[:VB]), i.eq(0)]
-                st_write(c, sd | (1 << USED_BIT))
+                with m.If(sd[LEARNED_BIT]):
+                    st_write(c, sd | (1 << USED_BIT))
                 m.next = "AN2"
             with m.State("AN2"):
                 with m.If(i == ln):
@@ -432,12 +466,15 @@ class Core(Elaboratable):
                     with m.If(v_level == dl):
                         m.d.sync += pathc.eq(pathc + 1)
                     with m.Else():
-                        st_write(top + 3 + lcnt, alit)
+                        with m.If(top + 3 + lcnt < D):
+                            st_write(top + 3 + lcnt, alit)
                         m.d.sync += lcnt.eq(lcnt + 1)
                         with m.If(v_level > maxlvl):
                             m.d.sync += [maxlvl.eq(v_level), maxidx.eq(lcnt), maxlit.eq(alit)]
                         with m.If(lcnt == 1):
-                            m.d.sync += buf1.eq(alit)
+                            m.d.sync += [buf1.eq(alit), lvl1.eq(v_level)]
+                        with m.Elif(v_level != lvl1):
+                            m.d.sync += multi.eq(1)
                     m.d.sync += bv.eq(var(alit))
                     m.next = "B0"
                 with m.Else():
@@ -450,7 +487,7 @@ class Core(Elaboratable):
                     m.d.sync += ctr.eq(ctr + 1)
                     with m.If(bv == search):
                         m.d.sync += search_stamp.eq(ctr + 1)
-                    with m.If(ctr + 1 == 0xFFFF):
+                    with m.If(ctr + 1 == SMAX):
                         m.next = "RN0"
                     with m.Else():
                         m.next = "AN2"
@@ -475,7 +512,7 @@ class Core(Elaboratable):
                 m.d.sync += [vlast.eq(bv), ctr.eq(ctr + 1)]
                 with m.If(bv == search):
                     m.d.sync += search_stamp.eq(ctr + 1)
-                with m.If(ctr + 1 == 0xFFFF):
+                with m.If(ctr + 1 == SMAX):
                     m.next = "RN0"
                 with m.Else():
                     m.next = "AN2"
@@ -526,11 +563,14 @@ class Core(Elaboratable):
 
             # ---- finish: write learned clause, clear seen, attach ----
             with m.State("AF0"):
-                st_write(top + 3, uip)
                 with m.If(lcnt == 1):
                     m.d.sync += [target.eq(0), bt_ret.eq(RET_UNIT)]
                     m.next = "BT0"
+                with m.Elif(top + 3 + lcnt > D):
+                    m.d.sync += [result.eq(0), info.eq(INFO_STORE_FULL)]
+                    m.next = "DONE"
                 with m.Else():
+                    st_write(top + 3, uip)
                     m.next = "AF1"
             with m.State("AF1"):
                 st_write(top + 4, maxlit)
@@ -539,7 +579,7 @@ class Core(Elaboratable):
                 st_write(top + 3 + maxidx, buf1)
                 m.next = "AF3"
             with m.State("AF3"):
-                st_write(top, Cat(lcnt[:VB], C(1, 1)))
+                st_write(top, Cat(lcnt[:VB], C(1, 1), ~multi))
                 m.d.sync += k.eq(1)
                 m.next = "CS0"
             with m.State("CS0"):
@@ -562,7 +602,7 @@ class Core(Elaboratable):
                 st_write(top + 2, hd)
                 hd_write(maxlit, Cat(C(1, 1), top[:AB]))
                 m.d.sync += [lc.eq(top), top.eq(top + 3 + lcnt), target.eq(maxlvl),
-                             bt_ret.eq(RET_LEARN)]
+                             bt_ret.eq(RET_LEARN), nl.eq(nl + 1), lsr.eq(lsr + 1)]
                 m.next = "BT0"
 
             # ======== backtrack to `target` ========
@@ -595,12 +635,14 @@ class Core(Elaboratable):
                     with m.Case(RET_UNIT):
                         assign(uip, 0, 0)
                         m.next = "PROP"
+                    with m.Case(RET_RESTART):
+                        m.next = "RDC"
                     with m.Default():
-                        m.next = "DS"
+                        m.next = "GC0"
 
             # ======== restart check ========
             with m.State("RC"):
-                with m.If(since >= Cat(C(0, 8), lv)):
+                with m.If(since >= Cat(C(0, self.luby_shift), lv)):
                     m.d.sync += [since.eq(0), target.eq(0), bt_ret.eq(RET_RESTART)]
                     with m.If((lu & (~lu + 1)) == lv):
                         m.d.sync += [lu.eq(lu + 1), lv.eq(1)]
@@ -608,7 +650,76 @@ class Core(Elaboratable):
                         m.d.sync += lv.eq(lv << 1)
                     m.next = "BT0"
                 with m.Else():
+                    m.next = "RDC"
+            with m.State("RDC"):
+                with m.If((lsr >= rlimit) | (top - uw > D - RES)):
+                    m.d.sync += [target.eq(0), bt_ret.eq(RET_REDUCE)]
+                    m.next = "BT0"
+                with m.Else():
                     m.next = "DS"
+
+            # ======== reduce: compact the store, then rebuild watches ========
+            with m.State("GC0"):
+                m.d.sync += [src.eq(1), dst.eq(1), li.eq(0), nlk.eq(0)]
+                m.next = "GH"
+            with m.State("GH"):
+                with m.If(src >= top):
+                    m.d.sync += [top.eq(dst), uw.eq(1), nl.eq(nlk), lsr.eq(0),
+                                 rlimit.eq(rlimit + self.reduce_inc), i.eq(0),
+                                 self.reduces.eq(self.reduces + 1)]
+                    m.next = "GZ"
+                with m.Else():
+                    m.d.comb += st_r.addr.eq(src)
+                    m.next = "GH1"
+            with m.State("GH1"):
+                m.d.sync += [hdr.eq(sd), ln.eq(sd[:VB]), i.eq(0), p1v.eq(0), p2v.eq(0),
+                             sat.eq(0)]
+                m.next = "GS"
+            with m.State("GS"):
+                issue = i < ln
+                m.d.comb += st_r.addr.eq(src + 3 + i)
+                with m.If(issue):
+                    m.d.sync += i.eq(i + 1)
+                m.d.sync += p1v.eq(issue)
+                m.d.comb += vi_r.addr.eq(var(sd))
+                m.d.sync += [p2v.eq(p1v), p2lit.eq(sd[:LB])]
+                with m.If(p2v & lit_true(p2lit)):
+                    m.d.sync += sat.eq(1)
+                with m.If(~issue & ~p1v & ~p2v):
+                    m.next = "GK"
+            with m.State("GK"):
+                learned = hdr[LEARNED_BIT]
+                keep = ~sat & (~learned | hdr[GLUE_BIT] | hdr[USED_BIT] | (li >= (nl >> 1)))
+                with m.If(learned):
+                    m.d.sync += li.eq(li + 1)
+                with m.If(keep):
+                    with m.If(learned):
+                        m.d.sync += nlk.eq(nlk + 1)
+                    m.d.sync += [k.eq(0), p1v.eq(0)]
+                    m.next = "GCP"
+                with m.Else():
+                    m.d.sync += src.eq(src + 3 + ln)
+                    m.next = "GH"
+            with m.State("GCP"):
+                issue = k < ln + 3
+                m.d.comb += st_r.addr.eq(src + k)
+                with m.If(issue):
+                    m.d.sync += k.eq(k + 1)
+                m.d.sync += [p1v.eq(issue), p1pos.eq(k)]
+                with m.If(p1v):
+                    with m.If(p1pos == 0):
+                        st_write(dst, sd & ~(1 << USED_BIT))
+                    with m.Else():
+                        st_write(dst + p1pos, sd)
+                with m.If(~issue & ~p1v):
+                    m.d.sync += [src.eq(src + 3 + ln), dst.eq(dst + 3 + ln)]
+                    m.next = "GH"
+            with m.State("GZ"):
+                hd_write(i, 0)
+                m.d.sync += i.eq(i + 1)
+                with m.If(i == Cat(C(1, 1), nv)):
+                    m.d.sync += [c.eq(1), gc_attach.eq(1)]
+                    m.next = "AT0"
 
             # ======== decide ========
             with m.State("DS"):
@@ -648,8 +759,7 @@ class Solver(Elaboratable):
     max_clauses = 16384
     max_lits = 60000
 
-    def __init__(self, depth=DEPTH):
-        self.depth = depth
+    def __init__(self, **params):
         # From the shell.
         self.start = Signal()
         self.abort = Signal()
@@ -667,7 +777,7 @@ class Solver(Elaboratable):
         self.result = Signal(2)
         self.info = Signal(32)
         self.model_val = Signal()
-        self.core = Core(depth)
+        self.core = Core(**params)
 
     def elaborate(self, platform):
         m = Module()
