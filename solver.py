@@ -284,16 +284,20 @@ class Core(Elaboratable):
         qOa = [Signal(AB - 1, name=f"qOa{x}") for x in range(3)]
         qOd = [Signal(18, name=f"qOd{x}") for x in range(3)]
         qOv = [Signal(name=f"qOv{x}") for x in range(3)]
+        qEh = [Signal(name=f"qEh{x}") for x in range(3)]
+        qOh = [Signal(name=f"qOh{x}") for x in range(3)]
         hqa = Signal(LB)
         hqd = Signal(PB)
         hqv = Signal()
         qbusy = Signal()
         m.d.comb += qbusy.eq(qEv[0] | qOv[0] | hqv)
-        for wport, qa, qd, qv in ((wE, qEa, qEd, qEv), (wO, qOa, qOd, qOv)):
+        for wport, qa, qd, qv, qh in ((wE, qEa, qEd, qEv, qEh), (wO, qOa, qOd, qOv, qOh)):
             with m.If(qv[0]):
-                m.d.comb += [wport.addr.eq(qa[0]), wport.data.eq(qd[0]), wport.en.eq(1)]
-            m.d.sync += [qa[0].eq(qa[1]), qd[0].eq(qd[1]), qv[0].eq(qv[1]),
-                         qa[1].eq(qa[2]), qd[1].eq(qd[2]), qv[1].eq(qv[2]), qv[2].eq(0)]
+                m.d.comb += [wport.addr.eq(qa[0]), wport.data.eq(Mux(qh[0], hd, qd[0])),
+                             wport.en.eq(1)]
+            m.d.sync += [qa[0].eq(qa[1]), qd[0].eq(qd[1]), qv[0].eq(qv[1]), qh[0].eq(qh[1]),
+                         qa[1].eq(qa[2]), qd[1].eq(qd[2]), qv[1].eq(qv[2]), qh[1].eq(qh[2]),
+                         qv[2].eq(0)]
         with m.If(hqv):
             m.d.comb += [hd_w.addr.eq(hqa), hd_w.data.eq(hqd), hd_w.en.eq(1)]
             m.d.sync += hqv.eq(0)
@@ -516,26 +520,38 @@ class Core(Elaboratable):
                 # words of positions 2 (bank ~c0) and 3 (bank c0)
                 wa = Mux(c[0], dE, dO)
                 wb = Mux(c[0], dO, dE)
+                # always prefetch the next visit (addresses from registers only)
+                nla = Signal(18)
+                m.d.comb += nla.eq(nxt[1:] + 1 + nxt[0])
+                st_read2(nla, nxt[1:] + 4 - nxt[0])
+                m.d.comb += [vb_r.addr.eq(var(wa)), vc_r.addr.eq(var(wb))]
+
+                def goto_next():
+                    m.d.sync += [prev.eq(cur), cur.eq(nxt), c.eq(nxt[1:]), s.eq(nxt[0]),
+                                 lpar.eq(nla[0])]
+                    with m.If(nxt == NULL):
+                        m.d.sync += qhead.eq(qhead + 1)
+                        m.next = "PROP"
+                    with m.Else():
+                        m.next = "VB"
+
                 with m.If(lit_true(other)):
-                    m.d.sync += prev.eq(cur)
-                    start_visit(nxt)
+                    goto_next()
                 with m.Elif(obin):
                     with m.If(~v_assigned):
-                        imply_and_continue()
+                        assign(other, c, dl)
+                        m.d.sync += props.eq(props + 1)
+                        goto_next()
                     with m.Else():
                         m.next = "CONFL"
                 with m.Else():
                     m.d.sync += [ounas.eq(~v_assigned), a2w.eq(wa), b2w.eq(wb), a2v.eq(1),
-                                 b2v.eq(~wa[END_BIT]), p2pos.eq(2), j.eq(6)]
-                    m.d.comb += [vb_r.addr.eq(var(wa)), vc_r.addr.eq(var(wb))]
-                    st_read2(c + 7, c + 8)
-                    m.next = "SC"
-            with m.State("SC"):
-                w1a = Mux(c[0], dE, dO)
-                w1b = Mux(c[0], dO, dE)
+                                 b2v.eq(~wa[END_BIT]), p2pos.eq(2)]
+                    m.next = "SC0"
+
+            def sc_decide(cont):
                 fa = a2v & nonfalse(vb_r.data, a2w)
                 fb = b2v & nonfalse(vc_r.data, b2w)
-                m.d.comb += hd_r.addr.eq(Mux(fa, a2w, b2w)[:LB])
                 with m.If(fa):
                     m.d.sync += [L.eq(a2w[:LB]), lpos.eq(p2pos), lend.eq(a2w[END_BIT])]
                     m.next = "R0"
@@ -545,10 +561,32 @@ class Core(Elaboratable):
                 with m.Elif(a2w[END_BIT] | (b2v & b2w[END_BIT])):
                     m.next = "NOREPL"
                 with m.Else():
+                    cont()
+
+            with m.State("SC0"):
+                st_read2(c + 7, c + 8)
+
+                def c0():
+                    m.next = "SCW"
+                sc_decide(c0)
+            with m.State("SCW"):
+                w1a = Mux(c[0], dE, dO)
+                w1b = Mux(c[0], dO, dE)
+                m.d.sync += [a2w.eq(w1a), b2w.eq(w1b), b2v.eq(~w1a[END_BIT]), p2pos.eq(4),
+                             j.eq(8)]
+                m.d.comb += [vb_r.addr.eq(var(w1a)), vc_r.addr.eq(var(w1b))]
+                st_read2(c + 9, c + 10)
+                m.next = "SC"
+            with m.State("SC"):
+                w1a = Mux(c[0], dE, dO)
+                w1b = Mux(c[0], dO, dE)
+                m.d.comb += [vb_r.addr.eq(var(w1a)), vc_r.addr.eq(var(w1b))]
+                st_read2(c + 3 + j, c + 4 + j)
+
+                def c1():
                     m.d.sync += [a2w.eq(w1a), b2w.eq(w1b), b2v.eq(~w1a[END_BIT]),
                                  p2pos.eq(j - 2), j.eq(j + 2)]
-                    m.d.comb += [vb_r.addr.eq(var(w1a)), vc_r.addr.eq(var(w1b))]
-                    st_read2(c + 3 + j, c + 4 + j)
+                sc_decide(c1)
             with m.State("NOREPL"):
                 with m.If(ounas):
                     imply_and_continue()
@@ -562,7 +600,7 @@ class Core(Elaboratable):
                 m.d.comb += plink.eq(prev[1:] + 1 + prev[0])
                 items = [
                     (c + 3 + s, L, C(1, 1)),
-                    (c + 1 + s, hd, C(1, 1)),
+                    (c + 1 + s, C(0, 18), C(1, 1)),     # data = old head[L], see qh
                     (c + 3 + lpos, Cat(f, C(0, 4), lend), C(1, 1)),
                     (plink, nxt, prev != NULL),
                 ]
@@ -573,7 +611,8 @@ class Core(Elaboratable):
                     sv_ = Signal()
                     m.d.comb += [sa_.eq(ad), sd_.eq(da), sv_.eq(va)]
                     isig.append((sa_, sd_, sv_))
-                for b, (wport, qa, qd, qv) in enumerate(((wE, qEa, qEd, qEv), (wO, qOa, qOd, qOv))):
+                for b, (wport, qa, qd, qv, qh) in enumerate(((wE, qEa, qEd, qEv, qEh),
+                                                              (wO, qOa, qOd, qOv, qOh))):
                     inb = [iv & (ia[0] == b) for (ia, idd, iv) in isig]
                     pos = []
                     acc = C(0, 3)
@@ -584,14 +623,17 @@ class Core(Elaboratable):
                         ea = Signal(AB - 1, name=f"ea{b}{kk}")
                         ed = Signal(18, name=f"ed{b}{kk}")
                         ev = Signal(name=f"ev{b}{kk}")
-                        for (ia, idd, iv), x, ps in zip(isig, inb, pos):
+                        eh = Signal(name=f"eh{b}{kk}")
+                        for n_, ((ia, idd, iv), x, ps) in enumerate(zip(isig, inb, pos)):
                             with m.If(x & (ps == kk)):
-                                m.d.comb += [ea.eq(ia[1:]), ed.eq(idd), ev.eq(1)]
+                                m.d.comb += [ea.eq(ia[1:]), ed.eq(idd), ev.eq(1), eh.eq(n_ == 1)]
                         if kk == 0:
                             with m.If(ev):
                                 m.d.comb += [wport.addr.eq(ea), wport.data.eq(ed), wport.en.eq(1)]
                         else:
-                            m.d.sync += [qa[kk - 1].eq(ea), qd[kk - 1].eq(ed), qv[kk - 1].eq(ev)]
+                            m.d.sync += [qa[kk - 1].eq(ea), qd[kk - 1].eq(ed), qv[kk - 1].eq(ev),
+                                         qh[kk - 1].eq(eh)]
+                m.d.comb += hd_r.addr.eq(L)     # old head[L] -> link word (drains next cycle)
                 hd_write(L, cur)
                 m.d.sync += [hqa.eq(f), hqd.eq(nxt), hqv.eq(prev == NULL)]
                 start_visit(nxt)
