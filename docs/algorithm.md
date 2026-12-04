@@ -273,4 +273,12 @@ clauses that were used (in analysis) since the previous reduce.
 
 ## v2 proposals
 
-(filled in by `ref` after tuning; not part of v1)
+(not part of v1)
+
+- SLS engine alongside CDCL: docs/sls.md (approved, +2..3 public instances).
+- CDCL knobs measured on the 17 solvable public instances at 5e9 est cycles, all within
+  +-1 instance of v1 (noise): recursive minimization (-M 1), Luby unit 128/512,
+  reduce 1000+200k / 4000+500k, pure halving (-P 4), LBD tiers (-P 5), Glucose EMA
+  restarts (-G 1, solved MRB0-049 5x faster but not better overall). Seeding phases from
+  SLS made CDCL slower. No CDCL change recommended; the hard public instances (random
+  3-SAT UNSAT near threshold, crafted small UNSAT) need raw speed (clock, BCP pipelining).
