@@ -4,7 +4,7 @@
  *   -t     trace: one line per conflict "k <conflicts> <uip lit> <len> <B> <hash>"
  *          and per decision "d <lit>"
  *   -L N luby unit  -R N reduce first  -I N reduce inc  -S N store words  -V N reserve
- *   -P N reduce policy (0 = v1)  -M minimize (v2 proposal, 0 = off)
+ *   -P N reduce policy (2 = v1)  -M minimize (v2 proposal, 0 = off)
  * Output: one line of key=value. Exit 0 always; result in "res=".
  */
 #include <stdio.h>
@@ -15,7 +15,7 @@
 #define NIL 0xFFFFu
 typedef uint32_t u32; typedef uint64_t u64;
 
-static int LUBY_UNIT = 256, REDUCE_FIRST = 2000, REDUCE_INC = 300, POLICY = 0, MINIMIZE = 0;
+static int LUBY_UNIT = 256, REDUCE_FIRST = 2000, REDUCE_INC = 300, POLICY = 2, MINIMIZE = 0;
 static u32 STORE_WORDS = 65536, RESERVE = 0, LOAD_SLACK = 1024;
 static int MAX_VARS = 4095;
 static int trace = 0;
