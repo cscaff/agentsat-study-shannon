@@ -1,0 +1,69 @@
+# AgentSAT entry template (Amaranth)
+
+A starting point for an entry to AgentSAT, the Field Programmable Satisfiability Competition: a SAT solver that runs entirely in the fabric of a Lattice ECP5-85F. This template gives you the interface the competition runner expects. You write the solver.
+
+It is a skeleton, not a working entry. As shipped, the solver gives up on every instance, and it declares a capacity of zero, so the runner skips every non-empty instance. Nothing you submit unchanged will score.
+
+## What is here
+
+| File | What it is | Edit? |
+|---|---|---|
+| `solver.py` | Your solver. The interface it must follow is described at the top of the file. | **Yes** |
+| `design.py` | The competition register map (version 1), connected to `solver.py`. | No |
+| `info.yaml` | Describes your entry: language, clock, source files, method disclosure. | **Yes** |
+| `tests/` | Smoke tests for the register map and the solver interface. | Add your own |
+
+You may add more source files. Import them from `solver.py` and list them under `sourcefiles` in `info.yaml`.
+
+## Quick start
+
+```sh
+pip install amaranth pytest      # tested with Amaranth 0.5.8
+pytest                           # runs the register-map smoke tests
+```
+
+Then:
+
+1. Fill in `info.yaml`: your title, author, clock, and the method disclosure.
+2. Implement `Solver` in `solver.py`. Read the interface notes at the top of that file.
+3. Set `max_vars`, `max_clauses` and `max_lits` in `Solver` to the largest instance you can hold. The runner skips anything larger and counts it as unsolved. Do not declare more than you can hold, because a wrong answer is worse than a skip.
+4. Test your solver. Add your own tests next to `tests/test_register_map.py`. The `FakeSolver` there shows how to drive the shell.
+
+## How the pieces fit
+
+The runner talks to your design through a fixed register map: it writes the instance size, streams the clauses in, writes `START`, and polls `STATUS` until your design reports SAT, UNSAT, or the time limit passes. It reads any satisfying assignment back one literal at a time, and checks it against the original clauses. `design.py` handles all of that. Your `Solver` sees a small interface instead: a start pulse, the instance size, a stream of clause words, and an abort level. It gives back done, rejected, a result, and the model one variable at a time.
+
+The full register map, including `abort`, is in [`docs/register_map_v1.md`](docs/register_map_v1.md). The [rules](docs/rules.md) and [methodology](docs/methodology.md) are in this repository, the public instances are in `/srv/instances`, and the platform docs are at https://docs.manhattanreasoning.com.
+
+## Things to know
+
+- **Abort must work.** The runner aborts a solve when the time limit passes. While `abort` is high you must drop all instance state, and then raise `idle`. The next instance must solve exactly as it would on a freshly programmed board. Every random number generator must go back to a fixed seed and advance only during a solve.
+- **One bitstream solves every instance.** There is no reconfiguration between instances.
+- **Your clock.** `clock_hz` in `info.yaml` is the frequency of the `sync` domain. The SoC generates it with a PLL. The PLL can land up to about 1% from your request, and time is measured on the clock that results.
+- **How time is measured.** The SoC counts design-clock cycles from your design accepting `START` until its `STATUS` shows `DONE` or `REJECTED`. Solve time is that count divided by the achieved clock. The counter lives outside your design, in words 10-11, which your design never sees. Official runs always build with it, so you need not do anything. Reading `STATUS` must have no side effects, because the SoC reads it continuously. To see the same numbers on your own builds, see "Testing the counter" in [`docs/register_map_v1.md`](docs/register_map_v1.md) (section 9).
+- **Memory initialization files are not supported in v1.** Do not read data files at build time (for example Verilog `$readmemh`). Put initial values in the source, for example `Memory(init=[...])`.
+- **Large memories.** A large memory that starts at zero (`init=[]`) and that your design writes to exports quickly, and you may instantiate `DP16KD` directly. A large memory with non-zero initial values is still slow to export and may run past the build time limit. Both fixes date from 2026-11-28 ([mrg-sandbox#38](https://github.com/ManhattanReasoning/mrg-sandbox/pull/38)); for local checks, update your image first with `docker pull ghcr.io/manhattanreasoning/mrg-sandbox:latest`.
+- **Resources.** An entry has 78,292 LUTs, 80,922 FFs, about 154 block RAMs, 152 DSPs and 3 PLLs left after the SoC. The register-map shell in `design.py` uses roughly 70 LUTs and 100 FFs. A local `mrg pnr` check currently under-counts the SoC's block RAMs, so a design it reports as fitting can still be over the budget; the site rejects an entry that uses more than 154 ([mrg-sandbox#35](https://github.com/ManhattanReasoning/mrg-sandbox/issues/35)).
+- **Only one top module.** The platform finds your design as the one class in `design.py` that has the Wishbone signals. Keep `Entry` as the only such class in that file.
+- **Build time limit.** A build must finish within 60 minutes.
+
+## Before you submit
+
+1. Run `pytest` and your own tests.
+2. Fill in the method disclosure in `info.yaml`. It is required.
+3. Push your solver to your team's registered, public GitHub repository, with `info.yaml` at its root.
+4. Submit by pushing a tag that starts with `submission-`:
+
+   ```sh
+   git tag submission-1
+   git push origin submission-1
+   ```
+
+   We build the exact commit the tag points to. A tag is read once, so moving it later does nothing; push a new tag instead. Your team gets one entry per UTC day; during the beta, it may enter again 3 hours after its last entry. An entry rejected at validation or build does not count against this limit; one that ends in an error does.
+5. We then run a pre-flight check in the evaluation image: build, timing, fit, register-map conformance, abort and correct answers.
+
+Your repository must be public at submission, and your results and bitstream are published.
+
+## Methods Award
+
+If your entry was built with AI assistance, you may also submit a methods paper of at most 10 pages. List it under `methods_paper` in `info.yaml`. The paper must accompany a valid final entry. See the rules for the rubric.
