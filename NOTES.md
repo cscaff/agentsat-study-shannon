@@ -155,6 +155,14 @@ main hardware debugging tool.
   results identical to 123eaaa (cycle counts equal). Measure: keep the build dir with
   `docker run -v <dir>:/tmp IMG mrg pnr ...`, then rerun nextpnr-ecp5 on soc/gateware/*.json
   with --seed N (flags in build_cloud_fpga_soc.sh); log shows HeAP/SA/Router1 times.
+- AREA (c3d63b7 + fix 59f3b0a): SLS multiplier without DSP (radix-16 shift-add, SLS ~3% fewer
+  cycles), EMA-mode restart counters trimmed. DSP 1->0, FF -81, logic ~-15. LESSON: rlimit grows on
+  EVERY reduce incl. emergency (e234: 4123 emergency reduces) - a 20-bit rlimit wrapped after ~3490
+  reduces and changed behaviour only after ~2.4M conflicts (vsim at 5K/40K conflicts can't see it;
+  the board caught it via cycle counts vs the previous build). Compare long-run board cycle counts
+  with the previous build whenever a change is meant to be behaviour-neutral.
+- Board link: "Board link failed (host 502)" killed 4 runs on 2026-12-05 evening, always during
+  a long solve; rerun (shorter instance lists) worked.
 - Board: tools/board_run.py (BR_REPEAT=2 checks reproducibility; INFO column 8 = SLS answered).
   83e9934: 20/20 correct. 5db8dcc (SLS, 50 MHz): 20 instances x2, 0 wrong, repeats within 3 cycles
   (SoC counter stop delay), board cycles = Verilator cycles.
