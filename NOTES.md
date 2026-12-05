@@ -226,6 +226,13 @@ random 3-SAT; learned DB never needs >36K). e234 44-81 s vs 153-259 s at 53248 (
 - Parked: branch wip-bcp-fifo = unverified BCP write-FIFO cycle tuning (not on main; against lead decision).
 - 2026-12-05 leaderboard: Lovelace 363.0 (13 solved, share 0.091, 54 BRAM); us 382.5.
 
+## LEAD STATUS 2026-12-05 23:10
+- Entries: 17 (f3c2127@60) 358.0; 20 (f305283, G1+build fix) 351.1 rank 2; 22 = c3d63b7 (rlimit 20-bit
+  overflow -> extra reduces late, speed-only) running; submission-8 = 59f3b0a (fix) auto-tagged 00:42 UTC 12-06.
+- Leader Lovelace 343.5 (52 BRAM). Our gap is area. In progress (hw, ~5 h): SLS memories in the top 16 BRAM
+  of the CDCL store when the header says the instance fits SLS; CDCL then runs as cdcl -S 36864. Net -14 BRAM.
+- ref: heuristic study done (no change); idle.
+
 ## LEAD DECISION 2026-12-05 04:50 (supersedes the 49152-word plan below)
 Order: (1) submit CDCL+SLS once verified; (2) store 56K (STORE_WORDS 53248) + VAR_BITS 11
 (~92 BRAM incl. SLS); (3) G1 EMA restarts (spec: docs/algorithm.md, ref). M1 only if time.
