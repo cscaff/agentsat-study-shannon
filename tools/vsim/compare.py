@@ -40,7 +40,7 @@ for line in out.splitlines():
         print(f"{n:22s} SLS-SAT  cycles={h['cycles']:>12s} flips={fl} conflicts_so_far={h['conflicts']} model_ok={h['model_ok']} "
               + ("MATCH" if same else f"MISMATCH hw={h} c={c}"), flush=True)
         continue
-    copt = ["-S", "53248", "-N", "2047"] + (["-c", str(a.c)] if a.c else [])
+    copt = ["-S", "53248", "-N", "2047", "-G", "1"] + (["-c", str(a.c)] if a.c else [])
     co = subprocess.run([a.cmodel] + copt + [os.path.join(tmp, n + ".cnf")], capture_output=True, text=True).stdout
     c = dict(x.split("=") for x in co.split() if "=" in x)
     same = all(h[k] == c[k] for k in ("conflicts", "decisions", "props"))
