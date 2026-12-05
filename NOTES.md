@@ -81,10 +81,13 @@ main hardware debugging tool.
 - Timing: slowest paths are DP16KD output (~4.3 ns) -> logic -> BRAM address/FSM. 64 MHz has
   no PLL config next to the 50 MHz sys clock; usable: 60, 62.5, 66.67 MHz.
 
-## Team (current session)
+## Team (session started 2026-12-05 03:30)
 - lead (me): coordination, submissions, LOG.md, NOTES.md.
-- `ref`: ground truth (pysat), C reference model, docs/algorithm.md, board harness.
-- `hw`: Amaranth implementation in solver.py (+ hw/*.py), simulation tests, synth/pnr.
+- `ref`: chip_share formula from site data; store size / max_vars / v2 CDCL (-M,-G) vs score sweep (C model).
+- `hw`: wiring sls.py (stand-alone probSAT, 27 sim tests pass, commit 88f3fbc) into solver.py,
+  concurrent with CDCL; then vsim/synth/board.
+- Parked: branch wip-bcp-fifo = unverified BCP write-FIFO cycle tuning (not on main; against lead decision).
+- 2026-12-05 leaderboard: Lovelace 363.0 (13 solved, share 0.091, 54 BRAM); us 382.5.
 
 ## Next steps (updated 2026-12-04 23:10)
 - Entry 4 (2b32ab1): rank 2, 12 solved, PAR-2 332.2, chip_share 0.151 (BRAM ~98 dominates).
