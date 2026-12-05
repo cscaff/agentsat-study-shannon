@@ -1,0 +1,15 @@
+[cdcl S=16384] solved 8/16 wrong 0 est_par2_50MHz 203.5
+[sls S=16384] solved 7/12 wrong 0 est_par2_50MHz 187.5
+[v1 S=16384] solved 9/16 wrong 0 est_par2_50MHz 180.2
+[cdcl S=24576] solved 9/16 wrong 0 est_par2_50MHz 178.8
+[sls S=24576] solved 9/12 wrong 0 est_par2_50MHz 120.8
+[v1 S=24576] solved 9/16 wrong 0 est_par2_50MHz 183.4
+[cdcl S=32768] solved 10/16 wrong 0 est_par2_50MHz 162.0
+[sls S=32768] solved 9/12 wrong 0 est_par2_50MHz 120.8
+[v1 S=32768] solved 9/16 wrong 0 est_par2_50MHz 189.2
+[cdcl S=49152] solved 11/16 wrong 0 est_par2_50MHz 132.5
+[sls S=49152] solved 10/12 wrong 0 est_par2_50MHz 87.5
+[v1 S=49152] solved 11/16 wrong 0 est_par2_50MHz 132.1
+[cdcl S=61440] solved 11/16 wrong 0 est_par2_50MHz 131.6
+[sls S=61440] solved 10/12 wrong 0 est_par2_50MHz 87.5
+[v1 S=61440] solved 12/16 wrong 0 est_par2_50MHz 106.4

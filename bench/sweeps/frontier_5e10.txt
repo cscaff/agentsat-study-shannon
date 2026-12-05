@@ -1,0 +1,5 @@
+[] solved 2/14 wrong 0 est_par2_50MHz 394.7
+[-M 1] solved 5/14 wrong 0 est_par2_50MHz 390.1
+[-P 5] solved 1/14 wrong 0 est_par2_50MHz 380.0
+[-G 1] solved 4/14 wrong 0 est_par2_50MHz 342.7
+[-M 1 -P 5 -G 1] solved 1/14 wrong 0 est_par2_50MHz 378.3

@@ -282,3 +282,57 @@ clauses that were used (in analysis) since the previous reduce.
   restarts (-G 1, solved MRB0-049 5x faster but not better overall). Seeding phases from
   SLS made CDCL slower. No CDCL change recommended; the hard public instances (random
   3-SAT UNSAT near threshold, crafted small UNSAT) need raw speed (clock, BCP pipelining).
+  (Superseded at the 1000 s budget: see below.)
+
+### v2 CDCL proposal: minimization + EMA restarts (recommended, measured)
+
+Measured with the C model (`-M 1 -G 1`):
+
+| config | public 70 @1e10 (200 s) | 14 frontier instances @5e10 (1000 s) |
+|---|---|---|
+| v1 | 12 solved, PAR-2 332.9 | 2 |
+| -M 1 (minimize) | 12, 336.1 | 5 |
+| -G 1 (EMA restarts) | 13, 329.1 | 4 |
+| -M 1 -G 1 | 13, 328.8 | 4 (incl. MRB0-009 at 29 s) |
+| -P 5 (LBD tiers) | - | 1 (worse) |
+
+Frontier set: MRB0-001,009,017,018,040,049,059,086,088,089,090,195, MRB1-e234,814.
+Variance between configs is large (single instances flip), but minimization and EMA
+restarts both help at the long (final-round) budget and don't hurt at 200 s.
+
+**Minimization** (after the 1UIP loop, before choosing position 1 / LBD / bump):
+`seen` still marks every variable marked during analysis (incl. resolved current-level
+ones, which is sound: they are implied by the learned clause's negation).
+```
+seen_n0 = len(seen_list)              # bump only seen_list[0 .. seen_n0-1] afterwards
+j = 1
+for i = 1 .. len(out)-1:               # in order
+   l = out[i]
+   if reason[var(l)] == NIL or not redundant(l): out[j++] = l
+out = out[0..j-1]
+redundant(l0):                          # DFS with an explicit stack
+   top0 = len(seen_list); stack = [l0]
+   while stack: l = pop()
+      c = reason[var(l)]
+      for k = 0 .. L(c)-1: q = lit_k(c); v = var(q)
+         if v == var(l): continue
+         if not seen[v] and level[v] > 0:
+            if reason[v] != NIL: seen[v] = 1; seen_list.append(v); push(q)
+            else: clear seen of seen_list[top0..]; truncate seen_list to top0; return false
+   return true
+```
+(No abstract-level pruning. Variables marked by a successful `redundant` stay seen and
+are cleared at the end with the rest, but are NOT bumped.) Stack depth <= nvars.
+
+**EMA restarts** (replace Luby): after each conflict (after storing/assigning, same
+place as `conflicts += 1`), with `lbd = min(LBD, 15)` of the learned clause (units:
+their LBD, i.e. 1):
+```
+x = lbd << 16
+ema_fast += (x >> 5)  - (ema_fast >> 5)      # integer, arithmetic shifts, start 0
+ema_slow += (x >> 12) - (ema_slow >> 12)
+```
+Restart check (replaces `restart_count >= restart_limit`):
+`restart_count >= 50 and conflicts > 4096 and ema_fast*4 > ema_slow*5`.
+Widths: x < 2^20, both EMAs < 2^20, products < 2^23.
+
