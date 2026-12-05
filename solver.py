@@ -257,8 +257,8 @@ class Core(Elaboratable):
         lv = Signal(24, init=1)
 
         # reduce
-        lsr = Signal(20)                    # learned since reduce (< rlimit)
-        rlimit = Signal(20)                 # 2000 + 300k: > 3000 reduces to overflow
+        lsr = Signal(32)                    # learned since reduce
+        rlimit = Signal(32)                 # grows by reduce_inc on EVERY reduce incl. emergency (e234: 4123 reduces) -> keep 32 bits
         gc_attach = Signal()
         nl = Signal(16)                     # learned clauses in the store
         nlk = Signal(16)
