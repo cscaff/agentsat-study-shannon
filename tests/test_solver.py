@@ -3,6 +3,7 @@ import random
 import pytest
 from simhelp import run_solver
 from hwmodel import Model
+from slsmodel import SLSModel, fits
 
 # Small parameters so restarts, reduce and stamp renumbering happen in short runs.
 SMALL_HW = dict(depth=4096, limit=2048, load_slack=256, luby_shift=2, reduce_first=6,
@@ -24,11 +25,28 @@ def rnd_cnf(seed, nmin=3, nmax=40):
     return n, cls
 
 
+def check_sls_win(n, cls, out):
+    """SLS answered: model valid, flip count and assignment as the SLS model."""
+    assert out["result"] == 1 and fits(n, cls)
+    a = set(out["model"])
+    assert all(any(l in a for l in c) for c in cls)
+    S = SLSModel(n, cls)
+    assert S.run() and S.flips == out["flips"]
+    assert [v + 1 if S.a[v + 1] else -(v + 1) for v in range(n)] == out["model"]
+
+
 def check(n, cls, small=False, **kw):
-    out = run_solver(n, cls, params=SMALL_HW if small else {}, **kw)
+    params = SMALL_HW if small else {}
+    out = run_solver(n, cls, params=params, **kw)
     assert not out.get("timeout")
     M = Model(n, cls, **(SMALL_MODEL if small else {}))
     exp = M.solve()
+    if out["sls_won"]:
+        assert exp == 1
+        check_sls_win(n, cls, out)
+        # CDCL counts: same instance with the SLS engine disabled
+        out = run_solver(n, cls, params={**params, "sls": None}, **kw)
+        assert not out.get("timeout")
     assert out["result"] == exp
     if exp == 1:
         a = set(out["model"])
@@ -81,9 +99,27 @@ def test_emergency_reduce(seed):
     out = run_solver(n, cls, params=EMERG_HW, max_cycles=5_000_000)
     M = Model(n, cls, **EMERG_MODEL)
     assert out["result"] == M.solve()
+    if out["sls_won"]:
+        check_sls_win(n, cls, out)
+        out = run_solver(n, cls, params={**EMERG_HW, "sls": None}, max_cycles=5_000_000)
     assert M.emergs > 0
     got = (out["conflicts"], out["decisions"], out["props"], out["reduces"])
     assert got == (M.conflicts, M.decisions, M.props, M.reduces)
     if M.result == 1:
         a = set(out["model"])
         assert all(any(l in a for l in c) for c in cls)
+
+
+def sat3(seed, n, ratio=4.0):
+    r = random.Random(seed)
+    return n, [[r.choice([-1, 1]) * v for v in r.sample(range(1, n + 1), 3)]
+               for _ in range(int(n * ratio))]
+
+
+def test_sls_wins():
+    # random 3-SAT below threshold: SLS (357 flips) beats CDCL (~56 conflicts so far)
+    n, cls = sat3(1, 80)
+    out = check(n, cls)
+    assert out["result"] == 1
+    first = run_solver(n, cls)
+    assert first["sls_won"] and first["info"] == 8

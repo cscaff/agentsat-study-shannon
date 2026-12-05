@@ -34,6 +34,7 @@ USED_BIT = 14
 INFO_LOAD_OVF = 1
 INFO_STORE_FULL = 2
 INFO_BAD_VAR = 4
+INFO_SLS = 8          # SAT found by the SLS engine (sls.py); RESULT=1
 
 
 def var(lit):
@@ -1077,12 +1078,19 @@ class Core(Elaboratable):
 
 
 class Solver(Elaboratable):
+    """CDCL core + concurrent probSAT engine (docs/sls.md variant A, dedicated memory).
+
+    Both engines see the same load stream and start together; the first to finish wins
+    (SLS only ever reports SAT). A CDCL give-up (DONE, RESULT 0) does not end the solve
+    while SLS is still searching. `abort` resets both (SLS RNG back to its seed).
+    sls=None disables the SLS engine (CDCL exactly as before).
+    """
     # Largest instance we can hold (the store may still overflow -> REJECTED).
     max_vars = NVAR - 4      # learned-clause scratch above `limit` holds nvars + 3 words
     max_clauses = 16384
     max_lits = 60000
 
-    def __init__(self, **params):
+    def __init__(self, sls=dict(vbits=9, nlbits=12, ncbits=11), **params):
         # From the shell.
         self.start = Signal()
         self.abort = Signal()
@@ -1101,6 +1109,11 @@ class Solver(Elaboratable):
         self.info = Signal(32)
         self.model_val = Signal()
         self.core = Core(**params)
+        self.sls = None
+        if sls is not None:
+            from sls import SLS
+            self.sls = SLS(**sls)
+        self.sls_won = Signal()     # debug/tests: the SLS engine produced the answer
 
     def elaborate(self, platform):
         m = Module()
@@ -1114,10 +1127,39 @@ class Solver(Elaboratable):
             core.model_addr.eq(self.model_addr),
             self.idle.eq(core.idle),
             self.load_ready.eq(core.load_ready),
-            self.done.eq(core.done),
-            self.rejected.eq(core.rejected),
-            self.result.eq(core.result),
-            self.info.eq(core.info),
-            self.model_val.eq(core.model_val),
+        ]
+        if self.sls is None:
+            m.d.comb += [
+                self.done.eq(core.done),
+                self.rejected.eq(core.rejected),
+                self.result.eq(core.result),
+                self.info.eq(core.info),
+                self.model_val.eq(core.model_val),
+            ]
+            return m
+        sls = self.sls
+        m.submodules.sls = ResetInserter({"sync": self.abort})(sls)
+        # CDCL finished: an answer, a rejection, or a give-up while SLS can't help.
+        core_fin = Signal()
+        won_q = Signal()
+        m.d.comb += core_fin.eq(core.rejected | (core.done & ((core.result != 0) | ~sls.fit)))
+        m.d.comb += self.sls_won.eq(won_q | (sls.found & ~core_fin))
+        with m.If(self.abort):
+            m.d.sync += won_q.eq(0)
+        with m.Elif(self.sls_won):
+            m.d.sync += won_q.eq(1)
+        m.d.comb += [
+            sls.start.eq(self.start & ~self.abort),
+            sls.nvars.eq(self.nvars),
+            # the core only takes a word while load_ready (the shell holds it otherwise)
+            sls.load_valid.eq(self.load_valid & core.load_ready & ~self.abort),
+            sls.load_data.eq(self.load_data),
+            sls.model_addr.eq(self.model_addr),
+            sls.stop.eq(core_fin & ~self.sls_won),   # (stop would freeze the model port)
+            self.done.eq(self.sls_won | (core_fin & core.done)),
+            self.rejected.eq(core.rejected & ~self.sls_won),
+            self.result.eq(Mux(self.sls_won, 1, core.result)),
+            self.info.eq(Mux(self.sls_won, INFO_SLS, core.info)),
+            self.model_val.eq(Mux(self.sls_won, sls.model_val, core.model_val)),
         ]
         return m

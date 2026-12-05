@@ -68,3 +68,42 @@ def test_abort_and_second_instance():
     sim.add_clock(1e-8)
     sim.add_testbench(tb)
     sim.run()
+
+
+def test_sls_win_abort_reproducible():
+    """SLS answers via MODEL_DATA; an ABORT mid-search resets it (same cycles/model)."""
+    from test_solver import sat3
+    from slsmodel import SLSModel
+    dut = Entry(solver_cls=lambda: Solver(prim=False))
+    n, cls = sat3(1, 80)
+    S = SLSModel(n, cls)
+    assert S.run()
+    exp = [v if S.a[v] else -v for v in range(1, n + 1)]
+    runs = []
+
+    async def tb(ctx):
+        await load(ctx, dut, n, cls)
+        await wb(ctx, dut, R_CTRL, True, START)
+        for _ in range(5000):
+            await ctx.tick()
+        assert await wb(ctx, dut, R_STATUS) == 1
+        for _ in range(2):
+            await wb(ctx, dut, R_CTRL, True, ABORT)
+            while await wb(ctx, dut, R_STATUS) != 0:
+                pass
+            await load(ctx, dut, n, cls)
+            await wb(ctx, dut, R_CTRL, True, START)
+            polls = 0
+            while not (await wb(ctx, dut, R_STATUS)) & 6:
+                polls += 1
+            res, info = await wb(ctx, dut, R_RESULT), await wb(ctx, dut, 15)
+            model = [s32(await wb(ctx, dut, 256 + k)) for k in range(n)]
+            runs.append((res, info, polls, model))
+
+    sim = Simulator(dut)
+    sim.add_clock(1e-8)
+    sim.add_testbench(tb)
+    sim.run()
+    assert runs[0] == runs[1]
+    res, info, polls, model = runs[0]
+    assert (res, info) == (1, 8) and model == exp

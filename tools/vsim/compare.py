@@ -9,6 +9,7 @@ ROOT = os.path.dirname(os.path.dirname(D))
 IMG = "ghcr.io/manhattanreasoning/mrg-sandbox@sha256:63d944155353a114e736cc6f73c03c4a6bdce96e38a29a24d24398729aa51fcd"
 ap = argparse.ArgumentParser()
 ap.add_argument("-c", type=int, default=0)
+ap.add_argument("-m", type=int, default=100000000000, help="cycle cap")
 ap.add_argument("--cmodel", default=os.path.join(ROOT, "model", "cdcl"))
 ap.add_argument("files", nargs="+")
 a = ap.parse_args()
@@ -21,13 +22,24 @@ for f in a.files:
         o.write(i.read())
     names.append(n)
 cap = str(a.c) if a.c else "4294967295"
-script = " ; ".join(f"echo {n} $(/w/obj/Vtop /c/{n}.cnf 100000000000 {cap})" for n in names)
+script = " ; ".join(f"echo {n} $(/w/obj/Vtop /c/{n}.cnf {a.m} {cap})" for n in names)
 out = subprocess.run(["docker", "run", "--rm", "-v", f"{D}:/w", "-v", f"{tmp}:/c", IMG, "sh", "-c", script],
                      capture_output=True, text=True).stdout
 bad = 0
 for line in out.splitlines():
     n, *kv = line.split()
     h = dict(x.split("=") for x in kv)
+    if h.get("sls") == "1":
+        # SLS answered: same flip count as the C model's SLS alone (-X 1), valid model
+        fl = int(h["flips"])
+        co = subprocess.run([a.cmodel, "-X", "1", "-W", "16384", "-F", str(fl + 1000), os.path.join(tmp, n + ".cnf")],
+                            capture_output=True, text=True).stdout
+        c = dict(x.split("=") for x in co.split() if "=" in x)
+        same = c.get("res") == "SAT" and c.get("sls_flips") == str(fl) and h["model_ok"] == "1" and h["res"] == "SAT"
+        bad += not same
+        print(f"{n:22s} SLS-SAT  cycles={h['cycles']:>12s} flips={fl} conflicts_so_far={h['conflicts']} model_ok={h['model_ok']} "
+              + ("MATCH" if same else f"MISMATCH hw={h} c={c}"), flush=True)
+        continue
     copt = ["-S", "61440"] + (["-c", str(a.c)] if a.c else [])
     co = subprocess.run([a.cmodel] + copt + [os.path.join(tmp, n + ".cnf")], capture_output=True, text=True).stdout
     c = dict(x.split("=") for x in co.split() if "=" in x)
