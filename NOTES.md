@@ -163,6 +163,27 @@ main hardware debugging tool.
 - Timing: slowest paths are DP16KD output (~4.3 ns) -> logic -> BRAM address/FSM. 64 MHz has
   no PLL config next to the 50 MHz sys clock; usable: 50, 60, 62.5, 66.67 MHz.
 
+## Next-change study (ref, 2026-12-05 evening) — data bench/lb/, bench/sweeps/next/
+- Leaderboard per instance (bench/lb/per_instance.txt): Turing/Lovelace solve NOTHING we
+  don't; we solve 034/035/036 (SLS), 100/195/196 (Lovelace rejects them), 059 (Turing doesn't).
+  Where they are faster: MRB0-061 us 150 s vs 13.8 (Lov)/31.4 (Tur); e234 107 vs 10.3 (Tur);
+  059 199.8 (!) vs 60 (Lov); 049 174.5 vs 148. 059 at 199.8 s is luck: the model doesn't solve it.
+- C model, base = G1 -S 53248 -N 2047 + SLS (sls.py fit), 60 MHz, 200 s:
+  G1 17 solved, PAR-2 310.3, est score 359.4 (entry 17 real: 18 / 309.0 / 358.0);
+  G1 -R 4000 -I 500: 17 / 310.1 (same); G1 -R 1000 -I 200: 16 / 311.6; M1G1: 15 / 316.4.
+- 1000 s (16 frontier instances): G1 5 (049,059,061,195,e234), M1G1 4. Nothing new beyond
+  the 200 s set; the rest (001/009/017/018/040/086-090) need far more speed. M1: no.
+- SLS nlbits 13 (+7 BRAM) admits 049/059/061/084/090/023/027/068/074/076, but SLS solves
+  NONE of them in 1.2e9 flips (~1000 s): no. MRB0-112 is SLS-solvable (83M flips, ~177 s)
+  but needs 18K lits / 4.5K clauses (~+40 BRAM): no.
+- Smaller store: no (MRB0-196 needs 56K). Shared-store SLS (-16 BRAM, ~-6 score) only if
+  concurrent; time-sliced 1:1 pushes 036 to ~203 s and loses it.
+- Marginal at PAR-2 309: 1 BRAM 0.37, 1K LUT 0.92, 1K FF 0.92, the 1 DSP 0.50 score.
+- RECOMMEND: (1) keep G1 (entry 20): alpha ~= entry 17 (059 likely lost: ~+1.4 score), but
+  +3 frontier instances vs v1 at 1000 s in the model -> final. (2) LUT trim: 12.85K LUT vs
+  6.7K (Turing); each -1K LUT = -0.9 score (-3K = -2.8). Free extra if timing allows:
+  clock 60 -> 66.67 MHz = ~-0.9 score (all times x0.9).
+
 ## Team (session started 2026-12-05 03:30)
 - lead (me): coordination, submissions, LOG.md, NOTES.md.
 - `ref`: chip_share formula from site data; store size / max_vars / v2 CDCL (-M,-G) vs score sweep (C model).
