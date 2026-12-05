@@ -96,8 +96,9 @@ class Core(Elaboratable):
             r.addr, r.data = Signal(AB - 1, name=name + "_ra"), bk.a_data
             w.addr, w.data, w.en = (Signal(AB - 1, name=name + "_wa"),
                                     Signal(18, name=name + "_wd"), Signal(name=name + "_we"))
-            m.d.comb += [bk.a_addr.eq(r.addr), bk.b_addr.eq(w.addr), bk.b_wdata.eq(w.data),
-                         bk.b_we.eq(w.en)]
+            w.raddr = Signal(AB - 1, name=name + "_rba")     # port B read when not writing
+            m.d.comb += [bk.a_addr.eq(r.addr), bk.b_addr.eq(Mux(w.en, w.addr, w.raddr)),
+                         bk.b_wdata.eq(w.data), bk.b_we.eq(w.en)]
             return r, w, bk
 
         rE, wE, bankE = bank("store_even")
@@ -127,6 +128,9 @@ class Core(Elaboratable):
         m.d.sync += sa_par.eq(st_r.addr[0])
         m.d.comb += [rE.addr.eq(st_r.addr[1:]), rO.addr.eq(st_r.addr[1:])]
         dE, dO = rE.data, rO.data
+        dbE, dbO = bankE.b_data, bankO.b_data
+        b_free = Signal()       # no write on either bank's port B this cycle
+        m.d.comb += b_free.eq(~wE.en & ~wO.en)
         sd = Mux(sa_par, dO, dE)
         hd = hd_r.data
         vd = vi_r.data
@@ -172,6 +176,8 @@ class Core(Elaboratable):
         p2pos = Signal(VB + 2)
         j = Signal(VB + 2)
         lend = Signal()
+        posv = Signal()         # positions 2,3 of the visited clause were read on port B
+        sb = Signal(VB + 2)     # next scan pair position for SC0
         use_reg = Signal()
         bri = Signal(VB + 2)
         nlw = Signal(18)
@@ -356,7 +362,7 @@ class Core(Elaboratable):
                             with m.If(~ovf):
                                 st_write(cstart, wp - cstart - 3)
                             m.d.sync += [cstart.eq(wp), wp.eq(wp + 3), fin_last.eq(wp - 1),
-                                         fin_first.eq(cstart + 3), fin_bin.eq(wp == cstart + 5)]
+                                         fin_first.eq(cstart + 2), fin_bin.eq(wp == cstart + 5)]
                             m.next = "LD_FIN"
                     with m.Else():
                         with m.If((mag > self.nvars) | (mag >= NVAR)):
@@ -413,8 +419,12 @@ class Core(Elaboratable):
                 # flags: END on the last literal, BIN on both literals of a binary clause
                 with m.If(~ovf):
                     st_write(fin_last, Cat(lastw, C(0, 3), fin_bin, C(1, 1)))
-                    with m.If(fin_bin):
-                        st_write(fin_first, Cat(firstlit, C(0, 3), C(1, 1)))
+                m.next = "LD_FIN2"
+            with m.State("LD_FIN2"):
+                # position 0 lives at c+2 (layout: hdr, next0, lit0, next1, lit1, lit2..);
+                # the load streamed it to c+3, which becomes next1 at attach
+                with m.If(~ovf):
+                    st_write(fin_first, Cat(firstlit, C(0, 3), fin_bin))
                 m.next = "LD_IDLE"
 
             # ======== init per-variable state ========
@@ -450,14 +460,14 @@ class Core(Elaboratable):
                     m.next = "AT1"
             with m.State("AT1"):
                 m.d.sync += [ln.eq(sd[:VB]), s.eq(0)]
-                m.d.comb += st_r.addr.eq(c + 3)
+                m.d.comb += st_r.addr.eq(c + 2)
                 m.next = "AT2"
             with m.State("AT2"):
                 m.d.sync += alit.eq(sd[:LB])
                 m.d.comb += hd_r.addr.eq(sd[:LB])
                 m.next = "AT3"
             with m.State("AT3"):
-                st_write(c + 1 + s, hd)
+                st_write(c + Mux(s, 3, 1), hd)
                 hd_write(alit, Cat(s, c))
                 with m.If(s == 0):
                     m.d.sync += s.eq(1)
@@ -507,6 +517,15 @@ class Core(Elaboratable):
                 with m.Else():
                     m.next = "PROP"
 
+            def issue_pos23(cc):
+                # read positions 2 (c+5) and 3 (c+6) on port B; usable iff b_free
+                x = Signal(18)
+                m.d.comb += x.eq(cc + 5)
+                with m.If(x[0]):
+                    m.d.comb += [wO.raddr.eq(x[1:]), wE.raddr.eq((cc + 6)[1:])]
+                with m.Else():
+                    m.d.comb += [wE.raddr.eq(x[1:]), wO.raddr.eq((cc + 6)[1:])]
+
             def start_visit(ptr):
                 p = Signal(PB)
                 m.d.comb += p.eq(ptr)
@@ -515,9 +534,10 @@ class Core(Elaboratable):
                     list_end()
                 with m.Else():
                     la = Signal(18)
-                    m.d.comb += la.eq(p[1:] + 1 + p[0])
-                    st_read2(la, p[1:] + 4 - p[0])
-                    m.d.sync += lpar.eq(la[0])
+                    m.d.comb += la.eq(p[1:] + Mux(p[0], 3, 1))
+                    st_read2(la, p[1:] + Mux(p[0], 2, 4))
+                    issue_pos23(p[1:])
+                    m.d.sync += [lpar.eq(la[0]), posv.eq(b_free)]
                     m.next = "VB"
 
             def imply_and_continue():
@@ -547,6 +567,23 @@ class Core(Elaboratable):
             with m.State("P3"):
                 with m.If(~qbusy):              # queued writes of a move must land first
                     start_visit(cur)
+            def sc_decide(cont, norepl=None):
+                fa = a2v & nonfalse(vb_r.data, a2w)
+                fb = b2v & nonfalse(vc_r.data, b2w)
+                with m.If(fa):
+                    m.d.sync += [L.eq(a2w[:LB]), lpos.eq(p2pos), lend.eq(a2w[END_BIT])]
+                    m.next = "R0"
+                with m.Elif(fb):
+                    m.d.sync += [L.eq(b2w[:LB]), lpos.eq(p2pos + 1), lend.eq(b2w[END_BIT])]
+                    m.next = "R0"
+                with m.Elif(a2w[END_BIT] | (b2v & b2w[END_BIT])):
+                    if norepl is None:
+                        m.next = "NOREPL"
+                    else:
+                        norepl()
+                with m.Else():
+                    cont()
+
             with m.State("VB"):
                 with m.If((pf_state == 0) & (qhead + 1 < trail_sz)):
                     m.d.comb += tr_r.addr.eq(qhead + 1)
@@ -555,7 +592,17 @@ class Core(Elaboratable):
                 m.d.sync += [nxt.eq(Mux(lpar, dO, dE)[:PB]), other.eq(ow[:LB]),
                              obin.eq(ow[BIN_BIT])]
                 m.d.comb += vi_r.addr.eq(var(ow))
-                st_read2(c + 5, c + 6)
+                with m.If(posv):
+                    # positions 2,3 arrived on port B: read their values now, and
+                    # positions 4,5 on port A
+                    pa = Mux(c[0], dbE, dbO)
+                    pb = Mux(c[0], dbO, dbE)
+                    m.d.sync += [a2w.eq(pa), b2w.eq(pb), a2v.eq(1), b2v.eq(~pa[END_BIT]),
+                                 p2pos.eq(2)]
+                    m.d.comb += [vb_r.addr.eq(var(pa)), vc_r.addr.eq(var(pb))]
+                    st_read2(c + 7, c + 8)
+                with m.Else():
+                    st_read2(c + 5, c + 6)
                 m.next = "VC"
             with m.State("VC"):
                 with m.If(pf_state == 1):
@@ -566,13 +613,14 @@ class Core(Elaboratable):
                 wb = Mux(c[0], dO, dE)
                 # always prefetch the next visit (addresses from registers only)
                 nla = Signal(18)
-                m.d.comb += nla.eq(nxt[1:] + 1 + nxt[0])
-                st_read2(nla, nxt[1:] + 4 - nxt[0])
+                m.d.comb += nla.eq(nxt[1:] + Mux(nxt[0], 3, 1))
+                st_read2(nla, nxt[1:] + Mux(nxt[0], 2, 4))
+                issue_pos23(nxt[1:])
                 m.d.comb += [vb_r.addr.eq(var(wa)), vc_r.addr.eq(var(wb))]
 
                 def goto_next():
                     m.d.sync += [prev.eq(cur), cur.eq(nxt), c.eq(nxt[1:]), s.eq(nxt[0]),
-                                 lpar.eq(nla[0])]
+                                 lpar.eq(nla[0]), posv.eq(b_free)]
                     with m.If(nxt == NULL):
                         list_end()
                     with m.Else():
@@ -587,27 +635,28 @@ class Core(Elaboratable):
                         goto_next()
                     with m.Else():
                         m.next = "CONFL"
+                with m.Elif(posv):
+                    # values of positions 2,3 are here already
+                    def cont_scan():
+                        m.d.sync += [a2w.eq(wa), b2w.eq(wb), b2v.eq(~wa[END_BIT]), p2pos.eq(4),
+                                     sb.eq(6), ounas.eq(~v_assigned)]
+                        m.next = "SC0"
+
+                    def norepl_inline():
+                        with m.If(~v_assigned):
+                            assign(other, c, dl)
+                            m.d.sync += props.eq(props + 1)
+                            goto_next()
+                        with m.Else():
+                            m.next = "CONFL"
+                    sc_decide(cont_scan, norepl_inline)
                 with m.Else():
                     m.d.sync += [ounas.eq(~v_assigned), a2w.eq(wa), b2w.eq(wb), a2v.eq(1),
-                                 b2v.eq(~wa[END_BIT]), p2pos.eq(2)]
+                                 b2v.eq(~wa[END_BIT]), p2pos.eq(2), sb.eq(4)]
                     m.next = "SC0"
 
-            def sc_decide(cont):
-                fa = a2v & nonfalse(vb_r.data, a2w)
-                fb = b2v & nonfalse(vc_r.data, b2w)
-                with m.If(fa):
-                    m.d.sync += [L.eq(a2w[:LB]), lpos.eq(p2pos), lend.eq(a2w[END_BIT])]
-                    m.next = "R0"
-                with m.Elif(fb):
-                    m.d.sync += [L.eq(b2w[:LB]), lpos.eq(p2pos + 1), lend.eq(b2w[END_BIT])]
-                    m.next = "R0"
-                with m.Elif(a2w[END_BIT] | (b2v & b2w[END_BIT])):
-                    m.next = "NOREPL"
-                with m.Else():
-                    cont()
-
             with m.State("SC0"):
-                st_read2(c + 7, c + 8)
+                st_read2(c + 3 + sb, c + 4 + sb)
 
                 def c0():
                     m.next = "SCW"
@@ -615,10 +664,10 @@ class Core(Elaboratable):
             with m.State("SCW"):
                 w1a = Mux(c[0], dE, dO)
                 w1b = Mux(c[0], dO, dE)
-                m.d.sync += [a2w.eq(w1a), b2w.eq(w1b), b2v.eq(~w1a[END_BIT]), p2pos.eq(4),
-                             j.eq(8)]
+                m.d.sync += [a2w.eq(w1a), b2w.eq(w1b), b2v.eq(~w1a[END_BIT]), p2pos.eq(sb),
+                             j.eq(sb + 4)]
                 m.d.comb += [vb_r.addr.eq(var(w1a)), vc_r.addr.eq(var(w1b))]
-                st_read2(c + 9, c + 10)
+                st_read2(c + 5 + sb, c + 6 + sb)
                 m.next = "SC"
             with m.State("SC"):
                 w1a = Mux(c[0], dE, dO)
@@ -636,14 +685,14 @@ class Core(Elaboratable):
                 with m.Else():
                     m.next = "CONFL"
             # ---- replacement found: L at position lpos moves to slot s, f to lpos ----
-            # All writes of the move are issued here (first write per bank now, the rest
-            # drain from small queues over the next cycles) and the next visit starts.
+            # All writes of the move are queued here (they drain over the next 1-3 cycles
+            # through port B of each bank) and the next visit starts.
             with m.State("R0"):
                 plink = Signal(18)
-                m.d.comb += plink.eq(prev[1:] + 1 + prev[0])
+                m.d.comb += plink.eq(prev[1:] + Mux(prev[0], 3, 1))
                 items = [
-                    (c + 3 + s, L, C(1, 1)),
-                    (c + 1 + s, C(0, 18), C(1, 1)),     # data = old head[L], see qh
+                    (c + Mux(s, 3, 1), C(0, 18), C(1, 1)),     # data = old head[L], see qh
+                    (c + Mux(s, 4, 2), L, C(1, 1)),
                     (c + 3 + lpos, Cat(f, C(0, 4), lend), C(1, 1)),
                     (plink, nxt, prev != NULL),
                 ]
@@ -662,20 +711,17 @@ class Core(Elaboratable):
                     for x in inb:
                         pos.append(acc)
                         acc = acc + x
-                    for kk in range(4):
+                    for kk in range(3):
                         ea = Signal(AB - 1, name=f"ea{b}{kk}")
                         ed = Signal(18, name=f"ed{b}{kk}")
                         ev = Signal(name=f"ev{b}{kk}")
                         eh = Signal(name=f"eh{b}{kk}")
                         for n_, ((ia, idd, iv), x, ps) in enumerate(zip(isig, inb, pos)):
                             with m.If(x & (ps == kk)):
-                                m.d.comb += [ea.eq(ia[1:]), ed.eq(idd), ev.eq(1), eh.eq(n_ == 1)]
-                        if kk == 0:
-                            with m.If(ev):
-                                m.d.comb += [wport.addr.eq(ea), wport.data.eq(ed), wport.en.eq(1)]
-                        else:
-                            m.d.sync += [qa[kk - 1].eq(ea), qd[kk - 1].eq(ed), qv[kk - 1].eq(ev),
-                                         qh[kk - 1].eq(eh)]
+                                m.d.comb += [ea.eq(ia[1:]), ed.eq(idd), ev.eq(1), eh.eq(n_ == 0)]
+                        # everything is queued; the link word (old head[L], read in this
+                        # cycle) is first in its bank, so it drains next cycle when hd holds it
+                        m.d.sync += [qa[kk].eq(ea), qd[kk].eq(ed), qv[kk].eq(ev), qh[kk].eq(eh)]
                 m.d.comb += hd_r.addr.eq(L)     # old head[L] -> link word (drains next cycle)
                 hd_write(L, cur)
                 m.d.sync += [hqa.eq(f), hqd.eq(nxt), hqv.eq(prev == NULL)]
@@ -705,7 +751,7 @@ class Core(Elaboratable):
                 m.d.sync += [ln.eq(sd[:VB]), i.eq(1), use_reg.eq(0)]
                 with m.If(sd[LEARNED_BIT]):
                     st_write(c, sd | (1 << USED_BIT))
-                m.d.comb += st_r.addr.eq(c + 3)
+                m.d.comb += st_r.addr.eq(c + 2)
                 m.next = "AN3"
             with m.State("AN3"):
                 lw = Mux(use_reg, nlw, sd)
@@ -820,7 +866,7 @@ class Core(Elaboratable):
                 with m.Else():
                     # does not fit below LIM: emergency reduce (algorithm.md section 4)
                     m.d.sync += emerg.eq(top + 3 + lcnt > LIM)
-                    st_write(top + 3, uip)
+                    st_write(top + 2, uip)
                     m.next = "AF1"
             with m.State("AF1"):
                 st_write(top + 4, maxlit)
@@ -833,8 +879,10 @@ class Core(Elaboratable):
                 is_bin = lcnt == 2
                 last = Mux(maxidx == lcnt - 1, buf1, lastlit)
                 st_write(top + 2 + lcnt, Cat(last, C(0, 3), is_bin, C(1, 1)))
-                with m.If(is_bin):
-                    st_write(top + 3, Cat(uip, C(0, 3), C(1, 1)))
+                m.next = "AF2C"
+            with m.State("AF2C"):
+                with m.If(lcnt == 2):
+                    st_write(top + 2, Cat(uip, C(0, 3), C(1, 1)))
                 m.next = "AF3"
             with m.State("AF3"):
                 st_write(top, Cat(lcnt[:VB], C(1, 1), ~multi))
@@ -860,7 +908,7 @@ class Core(Elaboratable):
                 m.d.comb += hd_r.addr.eq(maxlit)
                 m.next = "AL2"
             with m.State("AL2"):
-                st_write(top + 2, hd)
+                st_write(top + 3, hd)
                 hd_write(maxlit, Cat(C(1, 1), top[:AB]))
                 m.d.sync += [lc.eq(top), top.eq(top + 3 + lcnt), target.eq(maxlvl),
                              bt_ret.eq(RET_LEARN), nl.eq(nl + 1), lsr.eq(lsr + 1)]
@@ -951,7 +999,7 @@ class Core(Elaboratable):
                 m.next = "GS"
             with m.State("GS"):
                 issue = i < ln
-                m.d.comb += st_r.addr.eq(src + 3 + i)
+                m.d.comb += st_r.addr.eq(Mux(i == 0, src + 2, src + 3 + i))
                 with m.If(issue):
                     m.d.sync += i.eq(i + 1)
                 m.d.sync += p1v.eq(issue)
@@ -1024,6 +1072,7 @@ class Core(Elaboratable):
                 m.d.comb += self.rejected.eq(1)
 
         m.d.comb += [self.model_val.eq(v_value), self.state_dbg.eq(fsm.state)]
+        self.dbg = dict(L=L, f=f, other=other, posv=posv, c=c, lpos=lpos, a2w=a2w, b2w=b2w, s=s, top=top, lcnt=lcnt, maxidx=maxidx, buf1=buf1, maxlit=maxlit, lastlit=lastlit, uip=uip, alit=alit, tr_we=tr_w.en, tr_wd=tr_w.data, rs_wd=rs_w.data)
         return m
 
 

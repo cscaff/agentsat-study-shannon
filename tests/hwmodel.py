@@ -21,6 +21,7 @@ class Model:
         self.reduces = 0
         self.trace = False
         self.emergs = 0
+        self.moves = None
         self.result = None
         self.conflicts = self.decisions = self.props = 0
         # ---- load (dedupe, tautology, empty) ----
@@ -134,6 +135,8 @@ class Model:
                 for i in range(2, ln):
                     L = st[c + 3 + i]
                     if self.lval(L) is not False:
+                        if self.moves is not None:
+                            self.moves.append(('M', L, f, i, [st[c + 3 + q] for q in range(ln)], s))
                         st[c + 3 + s] = L
                         st[c + 3 + i] = f
                         if prev is None:
