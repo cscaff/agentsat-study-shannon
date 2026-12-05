@@ -12,8 +12,11 @@ USED = 1 << 14
 
 class Model:
     def __init__(self, nvars, clauses, store_words=61440, load_slack=1024, restart_base=256,
-                 reduce_first=2000, reduce_inc=300):
+                 reduce_first=2000, reduce_inc=300, ema=False, max_vars=4095):
+        # ema: EMA restarts (docs/algorithm.md v2, C model -G 1) instead of Luby.
+        # max_vars: nvars above it -> rejected (C model -N; VAR_BITS 11 -> 2047).
         self.n = n = nvars
+        self.ema = ema
         self.store = [0] * (store_words + nvars + 4)
         self.depth = store_words
         self.reduce_first, self.reduce_inc = reduce_first, reduce_inc
@@ -51,7 +54,7 @@ class Model:
                 self.store[top + 3 + i] = l
             top += 3 + len(lits)
         self.top = top
-        self.rejected = top > store_words - load_slack
+        self.rejected = top > store_words - load_slack or nvars > max_vars
 
     # value of literal: None unassigned, True/False
     def lval(self, lit):
@@ -276,6 +279,7 @@ class Model:
                 self.assign(u, 0)
         lu, lv = 1, 1
         since = 0
+        ema_fast = ema_slow = 0
         lsr, rlimit = 0, self.reduce_first
         while True:
             confl = self.bcp()
@@ -316,6 +320,9 @@ class Model:
                 else:
                     self.backtrack(0)
                     self.assign(learned[0], 0)
+                x = min(lbd, 15) << 16
+                ema_fast += (x >> 5) - (ema_fast >> 5)
+                ema_slow += (x >> 12) - (ema_slow >> 12)
                 if self.trace:
                     u = learned[0]
                     print("k", self.conflicts, -(u >> 1) if u & 1 else u >> 1, len(learned), bj)
@@ -323,7 +330,8 @@ class Model:
                     self.result = 0
                     return 0
                 continue
-            if since >= self.restart_base * lv:
+            if (since >= 50 and self.conflicts > 4096 and ema_fast * 4 > ema_slow * 5) if self.ema \
+                    else since >= self.restart_base * lv:
                 self.backtrack(0)
                 since = 0
                 if (lu & -lu) == lv:

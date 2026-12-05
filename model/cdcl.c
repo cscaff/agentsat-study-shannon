@@ -4,7 +4,7 @@
  *   -t     trace: one line per conflict "k <conflicts> <uip lit> <len> <B> <hash>"
  *          and per decision "d <lit>"
  *   -L N luby unit  -R N reduce first  -I N reduce inc  -S N store words  -V N reserve
- *   -P N reduce policy (2 = v1)  -M minimize (v2 proposal, 0 = off)
+ *   -P N reduce policy (2 = v1)  -M minimize (v2 proposal, 0 = off)  -G 1 EMA restarts  -N max vars
  * Output: one line of key=value. Exit 0 always; result in "res=".
  */
 #include <stdio.h>
@@ -337,7 +337,7 @@ int main(int argc, char **argv) {
             case 'L': LUBY_UNIT = x; break; case 'R': REDUCE_FIRST = x; break;
             case 'I': REDUCE_INC = x; break; case 'S': STORE_WORDS = x; break;
             case 'V': RESERVE = x; break; case 'P': POLICY = x; break; case 'M': MINIMIZE = x; break;
-            case 'G': EMA = x; break; case 'F': SLS_FLIPS = x; break; case 'Z': SLS_NOSEED = x; break; case 'X': SLS_ONLY = x; break; case 'Y': SLS_DRY = x; break; case 'W': SLS_WORDS = x; break; case 'T': TIER2 = x; break;
+            case 'G': EMA = x; break; case 'F': SLS_FLIPS = x; break; case 'Z': SLS_NOSEED = x; break; case 'X': SLS_ONLY = x; break; case 'Y': SLS_DRY = x; break; case 'W': SLS_WORDS = x; break; case 'T': TIER2 = x; break; case 'N': MAX_VARS = x; break;
             default: fprintf(stderr, "bad option %s\n", argv[i - 1]); return 2;
             }
         } else if (!strcmp(argv[i], "-t")) trace = 1;

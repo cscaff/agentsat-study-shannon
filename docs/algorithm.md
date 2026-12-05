@@ -324,15 +324,36 @@ redundant(l0):                          # DFS with an explicit stack
 (No abstract-level pruning. Variables marked by a successful `redundant` stay seen and
 are cleared at the end with the rest, but are NOT bumped.) Stack depth <= nvars.
 
-**EMA restarts** (replace Luby): after each conflict (after storing/assigning, same
-place as `conflicts += 1`), with `lbd = min(LBD, 15)` of the learned clause (units:
-their LBD, i.e. 1):
+**EMA restarts** — ADOPTED for the next entry (lead 2026-12-05) together with
+STORE_WORDS 53248 (56K physical store) and VAR_BITS 11 (MAX_VARS 2047). Exact spec:
+
+State (cleared at START, i.e. reset by ABORT like everything else):
+`ema_fast`, `ema_slow`: unsigned 20-bit, start 0. `restart_count` as in v1 (16 bits are
+enough only if saturating; use >= 20 bits or saturate at 2^16-1 — only `>= 50` is tested).
+`conflicts` as in v1 (only `> 4096` is tested: a sticky flag set when conflicts reaches 4097
+is equivalent). The Luby state is not used (the C model still advances it on restarts,
+which has no effect).
+
+Update point: in the section-4 main loop, at `conflicts += 1; restart_count += 1` (i.e.
+after the learned clause is stored/assigned, also after an emergency reduce, also for
+unit learned clauses), with `lbd = min(LBD, 15)` (4 bits; LBD as in section 6, computed
+before backtracking, out[0] counted at the conflict level; a unit has LBD 1):
 ```
-x = lbd << 16
-ema_fast += (x >> 5)  - (ema_fast >> 5)      # integer, arithmetic shifts, start 0
-ema_slow += (x >> 12) - (ema_slow >> 12)
+x = lbd << 16                                    # 20 bits
+ema_fast = ema_fast + (x >> 5)  - (ema_fast >> 5)     # logical shifts on unsigned values,
+ema_slow = ema_slow + (x >> 12) - (ema_slow >> 12)    # truncating; never underflows
 ```
-Restart check (replaces `restart_count >= restart_limit`):
-`restart_count >= 50 and conflicts > 4096 and ema_fast*4 > ema_slow*5`.
-Widths: x < 2^20, both EMAs < 2^20, products < 2^23.
+(`ema >> k <= x >> k` is not guaranteed, but `ema + (x>>k) - (ema>>k)` stays in
+[0, 15<<16] by induction, so 20 bits suffice and the subtraction never goes negative.)
+Restart test — replaces `restart_count >= restart_limit`, at the same no-conflict point
+(before the reduce test, which is unchanged):
+```
+if restart_count >= 50 and conflicts > 4096 and ema_fast * 4 > ema_slow * 5:
+    backtrack(0); restart_count = 0
+```
+(`ema*4`, `ema*5` < 2^23, i.e. compare `{ema_fast,00}` with `ema_slow + {ema_slow,00}`.)
+Reduce (periodic and emergency) does not touch the EMAs, `restart_count` or `conflicts`;
+an emergency reduce's backtrack(0) does not reset `restart_count`.
+Reference: C model `model/cdcl -G 1 -S 53248 -N 2047`; Python `tests/hwmodel.py`
+`Model(..., ema=True, store_words=53248, max_vars=2047)`.
 
