@@ -92,4 +92,7 @@ main hardware debugging tool.
 - Priorities: (1) CDCL+SLS hybrid per docs/sls.md (+4 instances in the C model);
   (2) cut chip_share (BRAM: clause store size vs instances lost — ref quantifies);
   clock speed matters little now (all solved instances < 35 s).
+- LEAD DECISIONS 2026-12-05 02:20: no more cycle/Fmax work (solved instances already take seconds;
+  83e9934 added 3.4K LUT for ~0 PAR-2 gain - not submitted). Order: SLS hybrid (docs/sls.md) ->
+  store 49152 words + pack per-var arrays (keep max_vars 4095) -> trim LUT/FF.
 - Teammates tend to go idle waiting on background jobs: nudge them if budget stalls.
