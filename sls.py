@@ -137,29 +137,30 @@ class SLS(Elaboratable):
         sat = Signal()
         rvar, rneg = rlit[1:], rlit[0]
 
-        # multiplier: acc = A * B (B < 2^24), 2 or 4 16x16 steps, result = acc >> 32
+        # multiplier (no DSP): acc = A * B (B < 2^24), MSB-first radix 16 from the highest
+        # nonzero nibble of B: acc = (acc << 4) + A * nibble, one nibble per cycle.
+        # result = acc >> 32; mdone is high the cycle after the last step.
         mA, mB = Signal(32), Signal(24)
-        ms, mlast = Signal(2), Signal(2)
-        mbusy, pval, mdone = Signal(), Signal(), Signal()
-        prod, psh = Signal(32), Signal(2)
+        mk = Signal(3)
+        mbusy, mdone = Signal(), Signal()
         acc = Signal(56)
         mres = acc[32:]
         mgo, mgoA, mgoB = Signal(), Signal(32), Signal(24)
-        opa = Mux(ms[0], mA[16:], mA[:16])
-        opb = Mux(ms[1], mB[16:], mB[:16])
-        m.d.sync += [mdone.eq(0), pval.eq(mbusy), psh.eq(ms)]
+        nib = mB.word_select(mk, 4)
+        pp = Signal(36)
+        m.d.comb += pp.eq(Mux(nib[0], mA, 0) + Mux(nib[1], mA << 1, 0)
+                          + Mux(nib[2], mA << 2, 0) + Mux(nib[3], mA << 3, 0))
+        m.d.sync += mdone.eq(0)
         with m.If(mbusy):
-            m.d.sync += [prod.eq(opa * opb), ms.eq(ms + 1)]
-            with m.If(ms == mlast):
-                m.d.sync += mbusy.eq(0)
-        with m.If(pval):
-            sh = Mux(psh == 0, prod, Mux(psh == 3, Cat(C(0, 32), prod), Cat(C(0, 16), prod)))
-            m.d.sync += acc.eq(acc + sh)
-            with m.If(psh == mlast):
-                m.d.sync += mdone.eq(1)
+            m.d.sync += [acc.eq((acc << 4)[:56] + pp), mk.eq(mk - 1)]
+            with m.If(mk == 0):
+                m.d.sync += [mbusy.eq(0), mdone.eq(1)]
         with m.If(mgo):
-            m.d.sync += [mA.eq(mgoA), mB.eq(mgoB), ms.eq(0), mbusy.eq(1), acc.eq(0),
-                         mlast.eq(Mux(mgoB[16:] != 0, 3, 1))]
+            top = Signal(3)
+            for q_ in range(6):
+                with m.If(mgoB[4 * q_:4 * q_ + 4] != 0):
+                    m.d.comb += top.eq(q_)
+            m.d.sync += [mA.eq(mgoA), mB.eq(mgoB), mk.eq(top), mbusy.eq(1), acc.eq(0)]
 
         # clause-read pipeline (CH)
         ka = Signal(NLB + 1)

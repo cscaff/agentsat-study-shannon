@@ -246,13 +246,19 @@ class Core(Elaboratable):
         RET_LEARN, RET_UNIT, RET_RESTART, RET_REDUCE = 0, 1, 2, 3
 
         # restarts
-        since = Signal(32)
+        # restart_count: with EMA only `>= ema_min_since` matters -> saturating counter
+        since = Signal(32 if not self.ema else range(self.ema_min_since + 1))
+        # conflicts > ema_min_conflicts as a sticky flag (the 32-bit `conflicts` is a
+        # test/debug statistic only, removed by synthesis)
+        conf_cnt = Signal(range(self.ema_min_conflicts + 2))
+        conf_big = Signal()
+        m.d.comb += conf_big.eq(conf_cnt > self.ema_min_conflicts)
         lu = Signal(32, init=1)
         lv = Signal(24, init=1)
 
         # reduce
-        lsr = Signal(32)                    # learned since reduce
-        rlimit = Signal(32)
+        lsr = Signal(20)                    # learned since reduce (< rlimit)
+        rlimit = Signal(20)                 # 2000 + 300k: > 3000 reduces to overflow
         gc_attach = Signal()
         nl = Signal(16)                     # learned clauses in the store
         nlk = Signal(16)
@@ -768,7 +774,14 @@ class Core(Elaboratable):
                     m.d.sync += result.eq(2)
                     m.next = "DONE"
                 with m.Else():
-                    m.d.sync += [conflicts.eq(conflicts + 1), since.eq(since + 1),
+                    with m.If(~conf_big):
+                        m.d.sync += conf_cnt.eq(conf_cnt + 1)
+                    if self.ema:
+                        with m.If(since != self.ema_min_since):
+                            m.d.sync += since.eq(since + 1)
+                    else:
+                        m.d.sync += since.eq(since + 1)
+                    m.d.sync += [conflicts.eq(conflicts + 1),
 
                                  pathc.eq(0), lcnt.eq(1), maxlvl.eq(0), maxidx.eq(1),
                                  first.eq(1), idx.eq(trail_sz - 1), multi.eq(0), lvn.eq(0)]
@@ -997,17 +1010,17 @@ class Core(Elaboratable):
             # ======== restart check ========
             with m.State("RC"):
                 if self.ema:
-                    rs_go = ((since >= self.ema_min_since)
-                             & (conflicts > self.ema_min_conflicts)
+                    rs_go = ((since >= self.ema_min_since) & conf_big
                              & (Cat(C(0, 2), ema_fast) > ema_slow + Cat(C(0, 2), ema_slow)))
                 else:
                     rs_go = since >= Cat(C(0, self.luby_shift), lv)
                 with m.If(rs_go):
                     m.d.sync += [since.eq(0), target.eq(0), bt_ret.eq(RET_RESTART)]
-                    with m.If((lu & (~lu + 1)) == lv):
-                        m.d.sync += [lu.eq(lu + 1), lv.eq(1)]
-                    with m.Else():
-                        m.d.sync += lv.eq(lv << 1)
+                    if not self.ema:            # Luby state only exists without EMA
+                        with m.If((lu & (~lu + 1)) == lv):
+                            m.d.sync += [lu.eq(lu + 1), lv.eq(1)]
+                        with m.Else():
+                            m.d.sync += lv.eq(lv << 1)
                     m.next = "BT0"
                 with m.Else():
                     m.next = "RDC"
