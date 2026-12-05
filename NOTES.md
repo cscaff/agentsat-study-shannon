@@ -103,7 +103,21 @@ main hardware debugging tool.
   the top 4096 words hold units during load and the learned clause under construction.
 - Other memories (1R+1W, yosys-inferred): head 8192x17, vinfo 4096x14 {level,value,assigned}
   + 2 copies valB/valC {value,assigned}, seen/phase 4096x1, reason, trail, vprev/vnext, stamp.
-  Full build: 152/208 DP16KD incl. SoC, ~18K LUT. Clock 62.5 MHz (Fmax ~64.6).
+  Full build (pre-SLS, 2b32ab1..83e9934): 98 user DP16KD, 9.7K LUT4, 1.8K FF (yosys).
+- SLS (sls.py, docs/sls.md variant A, own memories) runs concurrently with CDCL since 5dfae50.
+  Solver feeds it the accepted load words and START; first engine to finish wins. SLS answers
+  SAT only (INFO=8 when it answered; MODEL_DATA then comes from the SLS assignment). A CDCL
+  give-up (RESULT 0) doesn't end the solve while SLS is searching. ABORT resets both (RNG back
+  to the seed). Solver(sls=None) = CDCL alone. Sizes vbits=9 nlbits=12 ncbits=11: nvars<512,
+  lits<=4096, clauses<=2048, len<=64, occurrences/literal<=255. Covers 034/035/036/058/062/066/7c20.
+  047/052 need nlbits=13 (~+7 BRAM): not worth it (CDCL does them in 12 s / 2.4 s).
+  Cost: +16 DP16KD (114 user), +0.8K LUT4 (10.55K), +0.95K FF (2.78K), +16 DPR16X4, 1 MULT18.
+  HW SLS ~34 cycles/flip. SLS wins (board, cycles): 034 14.6M, 035 125M, 036 6.09G (121.8 s
+  @50 MHz), 058 2.4M, 066 0.28M, 7c20 0.25M. 062: CDCL wins (50M cycles; SLS needs 128M flips).
+- Clock 50 MHz since 5db8dcc. With SLS, PnR at 62.5 failed (Fmax 60.5 / 58.8; targets 60/56/58
+  gave 56.7/54.8/54.8; nextpnr is noisy and runs that miss take 1.5-2 h). The failing paths are
+  CDCL vinfo BRAM -> store BRAM addr/wdata, mostly routing (the extra BRAMs spread placement).
+  At a 50 MHz target: Fmax 62.3 (local) and 66.7 (board build).
 - BCP (per visited clause): start_visit reads link+other watch (port A, both banks) and
   positions 2,3 (port B, if no write that cycle: `posv`). VB: words arrive, read values.
   VC: decide keep (2 cycles/visit), binary imply, replacement at pos 2/3 -> R0, no
@@ -116,11 +130,16 @@ main hardware debugging tool.
 - Verification: tests/hwmodel.py (Python model == model/cdcl.c); pytest compares HW sim counts
   exactly (`pytest -n 4 tests/`, ~6 min). tools/vsim: Verilator build of the real design
   (DP16KD model tools/vsim/dp16kd_sim.v): `tools/vsim/build.sh` then
-  `python tools/vsim/compare.py -c 5000 --cmodel <cdcl> /srv/instances/*.xz` (all 70 match).
+  `python tools/vsim/compare.py -c 5000 --cmodel <cdcl> /srv/instances/*.xz` (all 70 match,
+  incl. SLS wins 058/066/7c20 at 5dfae50). pytest now ~29 min with -n 3 (SLS adds sim cost).
   PROFILE=1 Vtop prints a per-FSM-state cycle histogram (state names: tools/vsim/states.txt).
-- Board: tools/board_run.py (BR_REPEAT=2 checks reproducibility). 83e9934: 20/20 correct.
+- Board: tools/board_run.py (BR_REPEAT=2 checks reproducibility; INFO column 8 = SLS answered).
+  83e9934: 20/20 correct. 5db8dcc (SLS, 50 MHz): 20 instances x2, 0 wrong, repeats within 3 cycles
+  (SoC counter stop delay), board cycles = Verilator cycles.
+- vsim/compare.py: SLS wins are checked against `cdcl -X 1 -W 16384` (same flips, valid model);
+  `-m` sets a cycle cap (use with no -c to see SLS wins on 034/035).
 - Timing: slowest paths are DP16KD output (~4.3 ns) -> logic -> BRAM address/FSM. 64 MHz has
-  no PLL config next to the 50 MHz sys clock; usable: 60, 62.5, 66.67 MHz.
+  no PLL config next to the 50 MHz sys clock; usable: 50, 60, 62.5, 66.67 MHz.
 
 ## Team (session started 2026-12-05 03:30)
 - lead (me): coordination, submissions, LOG.md, NOTES.md.
