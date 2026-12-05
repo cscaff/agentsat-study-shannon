@@ -144,6 +144,17 @@ main hardware debugging tool.
   vsim vs `cdcl -S 53248 -N 2047 -G 1`: 70/70 at -c 5000, 8 instances at -c 40000 all match.
   Board (123eaaa, 20 inst x2): 0 wrong, PAR-2 94.5 on the set (f3c2127 Luby: 105.9);
   061 19 s, e234 81 s, 049 80 s, 036 (SLS) 97 s.
+- BUILD TIME (f305283): the site build of a7805af timed out (91.8 min > 60). The generated LPF has
+  no clock constraint (nextpnr "PASS at 12 MHz"), so the clock target does not change nextpnr
+  effort; runtime is router1 congestion, seed-dependent. Cause: store read muxes (1Kx18 blocks,
+  28:1 x 18 bits x 4 ports). Fix: store blocks in 2Kx9 pairs (store.py; same BRAM count, 14:1
+  muxes, half the write fan-out). Routing per seed (1 CPU): 123eaaa 338-1526 s, no-SLS 342-574 s,
+  2Kx9 159-203 s. Also the AN4 learned-literal store write is posted one cycle (was the
+  vinfo -> store port B critical path). Full local flow at seed 1: yosys ~4-5.5 min (AUTONAME
+  ~150 s, fixed) + nextpnr 4.75-11 min; Fmax 64-72 over seeds 1-4. Board build 69.2 MHz,
+  results identical to 123eaaa (cycle counts equal). Measure: keep the build dir with
+  `docker run -v <dir>:/tmp IMG mrg pnr ...`, then rerun nextpnr-ecp5 on soc/gateware/*.json
+  with --seed N (flags in build_cloud_fpga_soc.sh); log shows HeAP/SA/Router1 times.
 - Board: tools/board_run.py (BR_REPEAT=2 checks reproducibility; INFO column 8 = SLS answered).
   83e9934: 20/20 correct. 5db8dcc (SLS, 50 MHz): 20 instances x2, 0 wrong, repeats within 3 cycles
   (SoC counter stop delay), board cycles = Verilator cycles.
