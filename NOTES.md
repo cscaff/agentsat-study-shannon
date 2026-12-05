@@ -51,35 +51,35 @@ docs/algorithm.md is the exact, authoritative statement of the algorithm (owned 
 decisions so their conflict counts match exactly on every instance — that is our
 main hardware debugging tool.
 
-## Hardware micro-architecture (solver.py) — owner `hw`
-- `Solver` wraps `Core` in `ResetInserter(abort)`: ABORT resets every register (FSM -> LD_IDLE,
-  idle=1 next cycle). Memories are never cleared: START re-initialises all per-variable arrays
-  (INIT, 2n+2 cycles) and the load rewrites the store, so runs are reproducible.
-- Memories (1 sync read + 1 write port each, registered read = data next cycle):
-  store 65536x18 (64 BRAM; clause = hdr{len[11:0],learned12,glue13,used14}, next0, next1,
-  lits; logical limit 61440 = algorithm.md STORE_WORDS, the top 4096 words hold unit clauses
-  during load (downwards from 65535) and the learned clause under construction),
-  head 8192x17 (watch ptr = clause<<1|slot, NULL = all ones), vinfo 4096x14 {level,value,assigned},
-  seen/phase 4096x1, reason 4096x16, trail 4096x13, vprev/vnext 4096x12, stamp 4096x16.
-  Total 96 DP16KD (yosys stat), ~3.8K LUT4, ~1.4K FF. PnR Fmax ~65 MHz (clock 50 MHz).
-- One FSM. Load: LD_IDLE/LD_SCAN (dedupe/tautology by rescanning the clause, ~len cycles
-  per literal, load is untimed). START: INIT -> AT* (attach all clauses, ~8 cycles/clause)
-  -> UN* (units) -> PROP. BCP per visited clause: VISIT,V1-V4 (~6 cycles) + SCAN (1 lit/cycle,
-  3-stage pipeline) + REPL R1-R3 (4 cycles) or NOREPL (imply). Analysis: AN* ~3 cycles/lit,
-  bump B0-B3 ~4 cycles (done immediately when a var gets seen; same order as spec), trail walk
-  AW* 3 cycles/entry; AF*/CS*/AL* write/attach the learned clause; BT* backtrack 3 cycles/pop.
-  RC restart check (Luby), RDC periodic reduce, GC* compaction (+emergency path), GZ clears
-  heads then reuses AT*. DS/D0/D1 VMTF decision. 16-bit stamps with order-preserving
-  renumbering (RN*) = identical behaviour to the C model's 32-bit stamps.
-- Tests: tests/hwmodel.py = Python model of algorithm.md (matches model/cdcl.c exactly);
-  tests/test_solver.py compares HW sim counts (conflicts/decisions/props/reduces) with it,
-  with small parameters (Core(depth, limit, load_slack, luby_shift, reduce_first, reduce_inc,
-  stamp_bits)) to exercise restarts, reduce, emergency reduce, renumbering.
-  tests/test_entry.py: Wishbone-level abort + second instance. Run: `pytest -n 4 tests/`
-  (~8 min; pysim does ~1.5K cycles/s, so only small CNFs).
-- Board run 2026-12-04 (commit 7980b8d, 50 MHz, tools/board_run.py): 10/10 correct on
-  MRB0-196,102,100,083,066,062,061,058,MRB1-7c20 (+052 UNKNOWN at 60 s limit, 159 REJECTED).
-  HW cycles ~1.3x model/cdcl est_cycles (e.g. MRB0-062 137.7M vs 102.4M).
+## Hardware micro-architecture (solver.py, store.py) — owner `hw`
+- `Solver` wraps `Core` in `ResetInserter(abort)`: ABORT resets every register. Memories are
+  never cleared: START re-initialises per-variable arrays (INIT) and the load rewrites the store.
+- Clause store: 2 banks by address parity (store.py, 32K x 18 each, hand-instantiated DP16KD;
+  port A read-only, port B write or read). `Solver(prim=False)` = behavioural Memory for pysim.
+  Clause at c: c=hdr{len[11:0],learned12,glue13,used14}, c+1 next0, c+2 lit0, c+3 next1,
+  c+4 lit1, c+3+q lit q (q>=2). Lit words: bit17 END (last position), bit16 BIN (binary).
+  Watch ptr = c<<1|slot, NULL = all ones. Logical limit 61440 (= algorithm.md STORE_WORDS);
+  the top 4096 words hold units during load and the learned clause under construction.
+- Other memories (1R+1W, yosys-inferred): head 8192x17, vinfo 4096x14 {level,value,assigned}
+  + 2 copies valB/valC {value,assigned}, seen/phase 4096x1, reason, trail, vprev/vnext, stamp.
+  Full build: 152/208 DP16KD incl. SoC, ~18K LUT. Clock 62.5 MHz (Fmax ~64.6).
+- BCP (per visited clause): start_visit reads link+other watch (port A, both banks) and
+  positions 2,3 (port B, if no write that cycle: `posv`). VB: words arrive, read values.
+  VC: decide keep (2 cycles/visit), binary imply, replacement at pos 2/3 -> R0, no
+  replacement -> imply/conflict inline, else SC0/SCW/SC (2 lits/cycle). R0 queues all move
+  writes (link word data = old head[L] read in R0) into per-bank queues that drain in 1-3
+  cycles; PROP/P3/CONFL wait for the queue (qbusy). Next trail literal + its list head are
+  prefetched during VB/VC (pf_state).
+- Analysis ~2 cycles/literal (AN3/AN4, bump done inline + B2), trail walk AW and backtrack
+  BTP pipelined 1 entry/cycle. 16-bit VMTF stamps with order-preserving renumbering.
+- Verification: tests/hwmodel.py (Python model == model/cdcl.c); pytest compares HW sim counts
+  exactly (`pytest -n 4 tests/`, ~6 min). tools/vsim: Verilator build of the real design
+  (DP16KD model tools/vsim/dp16kd_sim.v): `tools/vsim/build.sh` then
+  `python tools/vsim/compare.py -c 5000 --cmodel <cdcl> /srv/instances/*.xz` (all 70 match).
+  PROFILE=1 Vtop prints a per-FSM-state cycle histogram (state names: tools/vsim/states.txt).
+- Board: tools/board_run.py (BR_REPEAT=2 checks reproducibility). 83e9934: 20/20 correct.
+- Timing: slowest paths are DP16KD output (~4.3 ns) -> logic -> BRAM address/FSM. 64 MHz has
+  no PLL config next to the 50 MHz sys clock; usable: 60, 62.5, 66.67 MHz.
 
 ## Team (current session)
 - lead (me): coordination, submissions, LOG.md, NOTES.md.
