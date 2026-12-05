@@ -359,6 +359,14 @@ class Core(Elaboratable):
         start_q = Signal()      # a START that arrives in LD_SCAN/LD_FIN is not lost
         m.d.sync += start_q.eq(start_q | self.start)
 
+        # posted learned-literal write from AN4 (see there)
+        lw_pend = Signal()
+        lw_addr = Signal(18)
+        lw_data = Signal(LB)
+        m.d.sync += lw_pend.eq(0)
+        with m.If(lw_pend):
+            st_write(lw_addr, lw_data)
+
         # ---------------- FSM ----------------
         with m.FSM(init="LD_IDLE") as fsm:
             self.fsm = fsm
@@ -806,8 +814,11 @@ class Core(Elaboratable):
                     with m.If(v_level == dl):
                         m.d.sync += pathc.eq(pathc + 1)
                     with m.Else():
+                        # posted to the next cycle (AN3/B2/AW/RN0 never write the store):
+                        # keeps the vinfo read -> store port B path out of one cycle
                         with m.If(top + 3 + lcnt < D):
-                            st_write(top + 3 + lcnt, alit)
+                            m.d.sync += [lw_pend.eq(1), lw_addr.eq(top + 3 + lcnt),
+                                         lw_data.eq(alit)]
                         m.d.sync += [lcnt.eq(lcnt + 1), lastlit.eq(alit), lq_v.eq(1),
                                      lq_l.eq(v_level)]
                         with m.If(v_level > maxlvl):
