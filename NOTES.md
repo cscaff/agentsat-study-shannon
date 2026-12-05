@@ -130,6 +130,10 @@ main hardware debugging tool.
 - Parked: branch wip-bcp-fifo = unverified BCP write-FIFO cycle tuning (not on main; against lead decision).
 - 2026-12-05 leaderboard: Lovelace 363.0 (13 solved, share 0.091, 54 BRAM); us 382.5.
 
+## LEAD DECISION 2026-12-05 04:50 (supersedes the 49152-word plan below)
+Order: (1) submit CDCL+SLS once verified; (2) store 56K (STORE_WORDS 53248) + VAR_BITS 11
+(~92 BRAM incl. SLS); (3) G1 EMA restarts (spec: docs/algorithm.md, ref). M1 only if time.
+
 ## Next steps (updated 2026-12-04 23:10)
 - Entry 4 (2b32ab1): rank 2, 12 solved, PAR-2 332.2, chip_share 0.151 (BRAM ~98 dominates).
   Leader Team-Lovelace: 10 solved, share 0.085, score 374.7.
