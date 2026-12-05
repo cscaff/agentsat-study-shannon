@@ -11,4 +11,4 @@ Format: time (UTC) | tag | commit | what changed | result
 2026-12-05 11:45 | submission-3 | a7805af | CDCL + concurrent probSAT SLS engine (sls.py, +16 BRAM), clock 50 MHz (62.5 failed timing with SLS); board 20 inst x2 0 wrong, SLS adds 034/035/036 | pending
   -> entry 13 REJECTED at build: "build_timeout: the build took 91.8 minutes; the limit is 60" (local builds of the same commit took ~20 min). Did not use the entry limit.
 
-2026-12-05 14:25 | submission-4 | b883a0d (branch sub4 = f3c2127 + clock 60 MHz) | SLS + store 56K (STORE_WORDS 53248) + VAR_BITS 11, 92 BRAM; 60 MHz for margin (board build at 62.5 had Fmax 63.7); board 20x2 0 wrong at 62.5 | pending
+2026-12-05 14:25 | submission-4 | b883a0d (branch sub4 = f3c2127 + clock 60 MHz) | SLS + store 56K (STORE_WORDS 53248) + VAR_BITS 11, 92 BRAM; 60 MHz for margin (board build at 62.5 had Fmax 63.7); board 20x2 0 wrong at 62.5 | entry 17: done, RANK 1: 18 solved (16 SAT, 2 UNSAT), 0 wrong, PAR-2 309.0, chip_share 0.1585 (logic 12850, ff 2645, bram 92, dsp 1), score 358.0; site build 982 s. Turing 359.5, Lovelace 361.9. 059 solved at 199.8 s (lucky).
