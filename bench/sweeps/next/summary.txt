@@ -1,0 +1,7 @@
+[200s G1] solved 14/28 wrong 0 est_par2_50MHz 218.7
+[200s M1G1] solved 12/28 wrong 0 est_par2_50MHz 233.6
+[200s G1R4k] solved 14/28 wrong 0 est_par2_50MHz 217.7
+[200s G1R1k] solved 13/28 wrong 0 est_par2_50MHz 220.7
+[1000s G1] solved 5/16 wrong 0 est_par2_50MHz 328.7
+[1000s M1G1] solved 4/16 wrong 0 est_par2_50MHz 340.5
+DONE
