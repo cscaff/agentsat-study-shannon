@@ -1,0 +1,6 @@
+[S=53248 Q0] solved 6/18 wrong 0 est_par2_50MHz 279.0
+[S=36864 Q0] solved 8/18 wrong 0 est_par2_50MHz 290.2
+[S=28672 Q0] solved 7/18 wrong 0 est_par2_50MHz 337.4
+[S=53248 Q1] solved 6/18 wrong 0 est_par2_50MHz 284.5
+[S=36864 Q1] solved 7/18 wrong 0 est_par2_50MHz 317.7
+DONE

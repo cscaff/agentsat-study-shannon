@@ -198,6 +198,18 @@ Base G1 -S 53248 -N 2047; 24 CDCL-relevant public instances at 1000 s (6e10 cycl
   in HW than VMTF and VMTF is on par in software solvers. 
 - RECOMMEND: no change; keep G1. Final-round gains must come from speed (cycles/conflict).
 
+## SLS in the top of the CDCL store (ref, 2026-12-06) — data bench/sweeps/slsshare/
+CDCL G1 -N 2047 on the 18 SLS-eligible public instances (nvars<512, lits<=4096, clauses<=2048),
+1000 s cap @60 MHz, solved (<=200 s / <=1000 s): S=53248: 6/6 (seeds 0,1); S=36864 (56K-16K):
+7/8 and 7/7; S=28672 (48K-16K): 6/7. Reduced store never loses an instance (these are small
+random 3-SAT; learned DB never needs >36K). e234 44-81 s vs 153-259 s at 53248 (noise, not worse).
+- Gain: 92 -> 76 BRAM = -0.0192 share = ~-5.9 score at PAR-2 304 (351.1 -> ~345.3).
+- Caveat: shared DP16KDs are fixed 1Kx18; sls.py memories need ~17.5K words in that shape
+  (CLS 4K, OCC 4K, CST/CI/UL/UP 2K each, VAR 0.5K, OVAR 512x36 = 1K) -> 18 BRAMs, or keep
+  VAR+OVAR separate (2 BRAM) -> net -14 BRAM (~-5.1 score). CDCL's reserved top 4096 words
+  (units/learned buffer) must sit below the SLS region.
+- 48K store + trick: worse — non-SLS MRB0-196 no longer fits (+6.6 score) vs -8 BRAM (-2.9).
+
 ## Team (session started 2026-12-05 03:30)
 - lead (me): coordination, submissions, LOG.md, NOTES.md.
 - `ref`: chip_share formula from site data; store size / max_vars / v2 CDCL (-M,-G) vs score sweep (C model).
