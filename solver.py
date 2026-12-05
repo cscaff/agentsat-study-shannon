@@ -43,7 +43,10 @@ def var(lit):
 
 class Core(Elaboratable):
     def __init__(self, depth=DEPTH, limit=DEPTH - 4096, load_slack=1024, luby_shift=8,
-                 reduce_first=2000, reduce_inc=300, stamp_bits=16, prim=True):
+                 reduce_first=2000, reduce_inc=300, stamp_bits=16, prim=True, ema=True,
+                 ema_min_since=50, ema_min_conflicts=4096):
+        # ema: EMA restarts (algorithm.md G1, C model -G 1) instead of Luby; the two
+        # ema_min_* thresholds are parameters only so that short simulations restart.
         # depth: physical store words. limit: STORE_WORDS of docs/algorithm.md; the
         # words above it are scratch for the learned clause being built (and hold
         # the unit clauses during load), so depth >= limit + max_vars + 4.
@@ -52,6 +55,9 @@ class Core(Elaboratable):
         self.limit = limit
         self.load_slack = load_slack
         self.luby_shift = luby_shift
+        self.ema = ema
+        self.ema_min_since = ema_min_since
+        self.ema_min_conflicts = ema_min_conflicts
         self.reduce_first = reduce_first
         self.reduce_inc = reduce_inc
         self.stamp_bits = stamp_bits
@@ -257,6 +263,23 @@ class Core(Elaboratable):
         sat = Signal()
         lvl1 = Signal(VB)
         multi = Signal()
+        # LBD (G1): distinct levels of the non-UIP learned literals, up to 14 (lbd <= 15),
+        # one pipeline stage behind AN4 (level registered, then compared with the set)
+        NLV = 14
+        lvset = [Signal(VB, name=f"lvset{q_}") for q_ in range(NLV)]
+        lvn = Signal(range(NLV + 1))
+        lq_v = Signal()
+        lq_l = Signal(VB)
+        ema_fast = Signal(20)
+        ema_slow = Signal(20)
+        m.d.sync += lq_v.eq(0)          # (AN4 sets it again)
+        lv_hit = Signal()
+        m.d.comb += lv_hit.eq(Cat(*[(lvset[q_] == lq_l) & (lvn > q_) for q_ in range(NLV)]).any())
+        with m.If(lq_v & ~lv_hit & (lvn < NLV)):
+            m.d.sync += lvn.eq(lvn + 1)
+            for q_ in range(NLV):
+                with m.If(lvn == q_):
+                    m.d.sync += lvset[q_].eq(lq_l)
         LIM = self.limit
 
         result = Signal(2)
@@ -740,7 +763,7 @@ class Core(Elaboratable):
                     m.d.sync += [conflicts.eq(conflicts + 1), since.eq(since + 1),
 
                                  pathc.eq(0), lcnt.eq(1), maxlvl.eq(0), maxidx.eq(1),
-                                 first.eq(1), idx.eq(trail_sz - 1), multi.eq(0)]
+                                 first.eq(1), idx.eq(trail_sz - 1), multi.eq(0), lvn.eq(0)]
                     m.next = "AN0"
             # Literal loop: AN3 handles literal i (and prefetches literal i+1 plus the
             # var's seen/level/VMTF links), AN4 resolves it and does the first half of
@@ -785,7 +808,8 @@ class Core(Elaboratable):
                     with m.Else():
                         with m.If(top + 3 + lcnt < D):
                             st_write(top + 3 + lcnt, alit)
-                        m.d.sync += [lcnt.eq(lcnt + 1), lastlit.eq(alit)]
+                        m.d.sync += [lcnt.eq(lcnt + 1), lastlit.eq(alit), lq_v.eq(1),
+                                     lq_l.eq(v_level)]
                         with m.If(v_level > maxlvl):
                             m.d.sync += [maxlvl.eq(v_level), maxidx.eq(lcnt), maxlit.eq(alit)]
                         with m.If(lcnt == 1):
@@ -861,6 +885,11 @@ class Core(Elaboratable):
 
             # ---- finish: write learned clause, clear seen, attach ----
             with m.State("AF0"):
+                # EMA update (once per conflict; lbd = 1 + distinct other levels, <= 15)
+                lbd = Signal(4)
+                m.d.comb += lbd.eq(lvn + 1)
+                m.d.sync += [ema_fast.eq(ema_fast + Cat(C(0, 11), lbd) - ema_fast[5:]),
+                             ema_slow.eq(ema_slow + Cat(C(0, 4), lbd) - ema_slow[12:])]
                 with m.If(lcnt == 1):
                     m.d.sync += [target.eq(0), bt_ret.eq(RET_UNIT)]
                     m.next = "BT0"
@@ -956,7 +985,13 @@ class Core(Elaboratable):
 
             # ======== restart check ========
             with m.State("RC"):
-                with m.If(since >= Cat(C(0, self.luby_shift), lv)):
+                if self.ema:
+                    rs_go = ((since >= self.ema_min_since)
+                             & (conflicts > self.ema_min_conflicts)
+                             & (Cat(C(0, 2), ema_fast) > ema_slow + Cat(C(0, 2), ema_slow)))
+                else:
+                    rs_go = since >= Cat(C(0, self.luby_shift), lv)
+                with m.If(rs_go):
                     m.d.sync += [since.eq(0), target.eq(0), bt_ret.eq(RET_RESTART)]
                     with m.If((lu & (~lu + 1)) == lv):
                         m.d.sync += [lu.eq(lu + 1), lv.eq(1)]

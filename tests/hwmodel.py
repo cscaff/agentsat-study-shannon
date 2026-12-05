@@ -12,11 +12,13 @@ USED = 1 << 14
 
 class Model:
     def __init__(self, nvars, clauses, store_words=61440, load_slack=1024, restart_base=256,
-                 reduce_first=2000, reduce_inc=300, ema=False, max_vars=4095):
+                 reduce_first=2000, reduce_inc=300, ema=False, max_vars=4095,
+                 ema_min_since=50, ema_min_conflicts=4096):
         # ema: EMA restarts (docs/algorithm.md v2, C model -G 1) instead of Luby.
         # max_vars: nvars above it -> rejected (C model -N; VAR_BITS 11 -> 2047).
         self.n = n = nvars
         self.ema = ema
+        self.ema_min_since, self.ema_min_conflicts = ema_min_since, ema_min_conflicts  # (hw tests)
         self.store = [0] * (store_words + nvars + 4)
         self.depth = store_words
         self.reduce_first, self.reduce_inc = reduce_first, reduce_inc
@@ -330,7 +332,7 @@ class Model:
                     self.result = 0
                     return 0
                 continue
-            if (since >= 50 and self.conflicts > 4096 and ema_fast * 4 > ema_slow * 5) if self.ema \
+            if (since >= self.ema_min_since and self.conflicts > self.ema_min_conflicts and ema_fast * 4 > ema_slow * 5) if self.ema \
                     else since >= self.restart_base * lv:
                 self.backtrack(0)
                 since = 0

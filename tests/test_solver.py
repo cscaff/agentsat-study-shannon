@@ -7,8 +7,8 @@ from slsmodel import SLSModel, fits
 
 # Small parameters so restarts, reduce and stamp renumbering happen in short runs.
 SMALL_HW = dict(depth=4096, limit=2048, load_slack=256, luby_shift=2, reduce_first=6,
-                reduce_inc=2, stamp_bits=7)
-FULL_MODEL = dict(store_words=53248, max_vars=2047)   # Core defaults
+                reduce_inc=2, stamp_bits=7, ema=False)
+FULL_MODEL = dict(store_words=53248, max_vars=2047, ema=True)   # Core defaults
 SMALL_MODEL = dict(store_words=2048, load_slack=256, restart_base=4, reduce_first=6,
                    reduce_inc=2)
 
@@ -89,7 +89,7 @@ def test_hard3sat_small_params(seed):
 
 
 EMERG_HW = dict(depth=4096, limit=1300, load_slack=200, luby_shift=2, reduce_first=1000,
-                reduce_inc=2, stamp_bits=7)
+                reduce_inc=2, stamp_bits=7, ema=False)
 EMERG_MODEL = dict(store_words=1300, load_slack=200, restart_base=4, reduce_first=1000,
                    reduce_inc=2)
 
@@ -132,3 +132,23 @@ def test_max_vars():
     assert out["result"] == 1 and 2047 in out["model"] and -2046 in out["model"]
     out = run_solver(2048, [[2048, 1]], max_cycles=200_000)
     assert out["rejected"]
+
+
+# G1 EMA restarts with low thresholds so that short runs restart (real: 50 / 4096)
+EMA_HW = dict(depth=4096, limit=2048, load_slack=256, reduce_first=6, reduce_inc=2,
+              stamp_bits=7, ema=True, ema_min_since=3, ema_min_conflicts=8)
+EMA_MODEL = dict(store_words=2048, load_slack=256, reduce_first=6, reduce_inc=2, ema=True,
+                 ema_min_since=3, ema_min_conflicts=8)
+
+
+@pytest.mark.parametrize("seed", range(400, 412))
+def test_ema_restarts(seed):
+    n, cls = hard3sat(seed, 50)
+    out = run_solver(n, cls, params={**EMA_HW, "sls": None}, max_cycles=5_000_000)
+    M = Model(n, cls, **EMA_MODEL)
+    assert out["result"] == M.solve()
+    got = (out["conflicts"], out["decisions"], out["props"], out["reduces"])
+    assert got == (M.conflicts, M.decisions, M.props, M.reduces)
+    if M.result == 1:
+        a = set(out["model"])
+        assert all(any(l in a for l in c) for c in cls)
