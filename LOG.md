@@ -16,4 +16,4 @@ Format: time (UTC) | tag | commit | what changed | result
 2026-12-05 17:28 | submission-5 | 123eaaa | + G1 EMA restarts (algorithm.md), 62.5 MHz; board 20x2 0 wrong, PAR-2 on set 94.5 vs 105.9 (Luby) | pending
   -> submission-5 was still queued; replaced by submission-6 (same entry 20).
 
-2026-12-05 17:45 | submission-6 | f305283 | 123eaaa + store BRAMs in 2Kx9 mode + posted AN4 write (build-time fix: router congestion; local nextpnr ~5-11 min), 62.5 MHz; vsim 70/70, board 20x2 0 wrong | entry 20 pending
+2026-12-05 17:45 | submission-6 | f305283 | 123eaaa + store BRAMs in 2Kx9 mode + posted AN4 write (build-time fix: router congestion; local nextpnr ~5-11 min), 62.5 MHz; vsim 70/70, board 20x2 0 wrong | entry 20: done, RANK 2: 18 solved, 0 wrong, PAR-2 304.0, share 0.1548 (logic 11402, ff 2845, bram 92, dsp 1), score 351.1. Lovelace v7 343.5 (16 solved, PAR-2 312.6, share 0.0986, 52 BRAM, now also solves 034/035/036); Turing 354.7.
