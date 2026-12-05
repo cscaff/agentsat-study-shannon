@@ -8,6 +8,7 @@ from slsmodel import SLSModel, fits
 # Small parameters so restarts, reduce and stamp renumbering happen in short runs.
 SMALL_HW = dict(depth=4096, limit=2048, load_slack=256, luby_shift=2, reduce_first=6,
                 reduce_inc=2, stamp_bits=7)
+FULL_MODEL = dict(store_words=53248, max_vars=2047)   # Core defaults
 SMALL_MODEL = dict(store_words=2048, load_slack=256, restart_base=4, reduce_first=6,
                    reduce_inc=2)
 
@@ -39,7 +40,7 @@ def check(n, cls, small=False, **kw):
     params = SMALL_HW if small else {}
     out = run_solver(n, cls, params=params, **kw)
     assert not out.get("timeout")
-    M = Model(n, cls, **(SMALL_MODEL if small else {}))
+    M = Model(n, cls, **(SMALL_MODEL if small else FULL_MODEL))
     exp = M.solve()
     if out["sls_won"]:
         assert exp == 1
@@ -123,3 +124,11 @@ def test_sls_wins():
     assert out["result"] == 1
     first = run_solver(n, cls)
     assert first["sls_won"] and first["info"] == 8
+
+
+def test_max_vars():
+    # VAR_BITS 11: var 2047 is the largest; 2048 is rejected (C model -N 2047)
+    out = run_solver(2047, [[2047, -1], [1], [-2046, -2047]], max_cycles=200_000)
+    assert out["result"] == 1 and 2047 in out["model"] and -2046 in out["model"]
+    out = run_solver(2048, [[2048, 1]], max_cycles=200_000)
+    assert out["rejected"]

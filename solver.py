@@ -17,11 +17,11 @@ from amaranth.lib.memory import Memory
 
 from store import StoreBank
 
-VB = 12                 # variable index bits (max_vars 4095)
+VB = 11                 # variable index bits (max_vars 2047)
 LB = VB + 1             # literal bits: lit = (var << 1) | neg
 NVAR = 1 << VB
 NLIT = 1 << LB
-DEPTH = 65536           # clause store words (18 bit)
+DEPTH = 57344           # clause store words (18 bit): 2 banks x 28K; STORE_WORDS 53248
 AB = 16                 # store address bits
 PB = AB + 1             # watch pointer: (clause_addr << 1) | slot
 NULL = (1 << PB) - 1    # null watch pointer (no clause starts at 0xFFFF)
@@ -419,13 +419,13 @@ class Core(Elaboratable):
             with m.State("LD_FIN"):
                 # flags: END on the last literal, BIN on both literals of a binary clause
                 with m.If(~ovf):
-                    st_write(fin_last, Cat(lastw, C(0, 3), fin_bin, C(1, 1)))
+                    st_write(fin_last, Cat(lastw, C(0, 16 - LB), fin_bin, C(1, 1)))
                 m.next = "LD_FIN2"
             with m.State("LD_FIN2"):
                 # position 0 lives at c+2 (layout: hdr, next0, lit0, next1, lit1, lit2..);
                 # the load streamed it to c+3, which becomes next1 at attach
                 with m.If(~ovf):
-                    st_write(fin_first, Cat(firstlit, C(0, 3), fin_bin))
+                    st_write(fin_first, Cat(firstlit, C(0, 16 - LB), fin_bin))
                 m.next = "LD_IDLE"
 
             # ======== init per-variable state ========
@@ -694,7 +694,7 @@ class Core(Elaboratable):
                 items = [
                     (c + Mux(s, 3, 1), C(0, 18), C(1, 1)),     # data = old head[L], see qh
                     (c + Mux(s, 4, 2), L, C(1, 1)),
-                    (c + 3 + lpos, Cat(f, C(0, 4), lend), C(1, 1)),
+                    (c + 3 + lpos, Cat(f, C(0, END_BIT - LB), lend), C(1, 1)),
                     (plink, nxt, prev != NULL),
                 ]
                 isig = []
@@ -879,14 +879,14 @@ class Core(Elaboratable):
                 # END flag on the last position (BIN on both if binary)
                 is_bin = lcnt == 2
                 last = Mux(maxidx == lcnt - 1, buf1, lastlit)
-                st_write(top + 2 + lcnt, Cat(last, C(0, 3), is_bin, C(1, 1)))
+                st_write(top + 2 + lcnt, Cat(last, C(0, 16 - LB), is_bin, C(1, 1)))
                 m.next = "AF2C"
             with m.State("AF2C"):
                 with m.If(lcnt == 2):
-                    st_write(top + 2, Cat(uip, C(0, 3), C(1, 1)))
+                    st_write(top + 2, Cat(uip, C(0, 16 - LB), C(1, 1)))
                 m.next = "AF3"
             with m.State("AF3"):
-                st_write(top, Cat(lcnt[:VB], C(1, 1), ~multi))
+                st_write(top, Cat(lcnt[:VB], C(0, LEARNED_BIT - VB), C(1, 1), ~multi))
                 m.d.sync += k.eq(1)
                 m.next = "CS0"
             with m.State("CS0"):
@@ -1086,7 +1086,9 @@ class Solver(Elaboratable):
     sls=None disables the SLS engine (CDCL exactly as before).
     """
     # Largest instance we can hold (the store may still overflow -> REJECTED).
-    max_vars = NVAR - 4      # learned-clause scratch above `limit` holds nvars + 3 words
+    # vars 1..NVAR-1 (C model -N 2047); the learned-clause scratch above `limit` (4096 words)
+    # holds nvars + 3 words
+    max_vars = NVAR - 1
     max_clauses = 16384
     max_lits = 60000
 
