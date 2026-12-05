@@ -94,10 +94,12 @@ class Core(Elaboratable):
             setattr(m.submodules, name, bk)
             r, w = _NS(), _NS()
             r.addr, r.data = Signal(AB - 1, name=name + "_ra"), bk.a_data
+            r.we, r.wdata = Signal(name=name + "_awe"), Signal(18, name=name + "_awd")
             w.addr, w.data, w.en = (Signal(AB - 1, name=name + "_wa"),
                                     Signal(18, name=name + "_wd"), Signal(name=name + "_we"))
             w.raddr = Signal(AB - 1, name=name + "_rba")     # port B read when not writing
-            m.d.comb += [bk.a_addr.eq(r.addr), bk.b_addr.eq(Mux(w.en, w.addr, w.raddr)),
+            m.d.comb += [bk.a_addr.eq(r.addr), bk.a_we.eq(r.we), bk.a_wdata.eq(r.wdata),
+                         bk.b_addr.eq(Mux(w.en, w.addr, w.raddr)),
                          bk.b_wdata.eq(w.data), bk.b_we.eq(w.en)]
             return r, w, bk
 
@@ -130,7 +132,7 @@ class Core(Elaboratable):
         dE, dO = rE.data, rO.data
         dbE, dbO = bankE.b_data, bankO.b_data
         b_free = Signal()       # no write on either bank's port B this cycle
-        m.d.comb += b_free.eq(~wE.en & ~wO.en)
+        m.d.comb += b_free.eq(1)    # reads have priority over the move-write FIFOs
         sd = Mux(sa_par, dO, dE)
         hd = hd_r.data
         vd = vi_r.data
@@ -176,6 +178,7 @@ class Core(Elaboratable):
         p2pos = Signal(VB + 2)
         j = Signal(VB + 2)
         lend = Signal()
+        p45v = Signal()         # positions 4,5 were read on port A in VB
         posv = Signal()         # positions 2,3 of the visited clause were read on port B
         sb = Signal(VB + 2)     # next scan pair position for SC0
         use_reg = Signal()
@@ -300,27 +303,69 @@ class Core(Elaboratable):
         def lit_true(lit):    # uses vd for var(lit) read last cycle
             return v_assigned & (v_value ^ lit[0])
 
-        # write queues for the BCP move (see state R0)
-        qEa = [Signal(AB - 1, name=f"qEa{x}") for x in range(3)]
-        qEd = [Signal(18, name=f"qEd{x}") for x in range(3)]
-        qEv = [Signal(name=f"qEv{x}") for x in range(3)]
-        qOa = [Signal(AB - 1, name=f"qOa{x}") for x in range(3)]
-        qOd = [Signal(18, name=f"qOd{x}") for x in range(3)]
-        qOv = [Signal(name=f"qOv{x}") for x in range(3)]
-        qEh = [Signal(name=f"qEh{x}") for x in range(3)]
-        qOh = [Signal(name=f"qOh{x}") for x in range(3)]
+        # Write FIFOs for BCP moves (see do_move): per bank QD slots, pop 1/cycle through
+        # port B, push up to 3 per move. An entry flagged qh takes its data from `hd` in the
+        # cycle after the move (old head[L], read in the move cycle).
+        QD = 6
+        queues = []
+        for bname, wport in (("E", wE), ("O", wO)):
+            q = _NS()
+            q.a = [Signal(AB - 1, name=f"q{bname}a{x}") for x in range(QD)]
+            q.d = [Signal(18, name=f"q{bname}d{x}") for x in range(QD)]
+            q.v = [Signal(name=f"q{bname}v{x}") for x in range(QD)]
+            q.h = [Signal(name=f"q{bname}h{x}") for x in range(QD)]
+            q.pa = [Signal(AB - 1, name=f"q{bname}pa{x}") for x in range(3)]
+            q.pd = [Signal(18, name=f"q{bname}pd{x}") for x in range(3)]
+            q.pv = [Signal(name=f"q{bname}pv{x}") for x in range(3)]
+            q.ph = [Signal(name=f"q{bname}ph{x}") for x in range(3)]
+            q.cnt = Signal(range(QD + 1), name=f"q{bname}cnt")
+            m.d.comb += q.cnt.eq(sum(q.v))
+            q.wport = wport
+            queues.append(q)
+        mv_patch = Signal()
+        m.d.sync += mv_patch.eq(0)
+        breq = Signal()         # port B wanted for a read (positions 2,3) this cycle
+        a_drain = Signal()      # port A free for a FIFO write this cycle (state VB)
+        for q, rport in zip(queues, (rE, rO)):
+            popB = Signal(name=f"popB{len(q.a)}")
+            popA = Signal()
+            m.d.comb += popB.eq(q.v[0] & ~breq)
+            with m.If(popB):
+                m.d.comb += [q.wport.addr.eq(q.a[0]), q.wport.data.eq(Mux(q.h[0], hd, q.d[0])),
+                             q.wport.en.eq(1)]
+            # second write on port A (never two writes to one address in a cycle)
+            ia = Mux(popB, 1, 0)
+            ea_ = Mux(popB, q.a[1], q.a[0])
+            ev_ = Mux(popB, q.v[1] & (q.a[1] != q.a[0]), q.v[0])
+            m.d.comb += popA.eq(a_drain & ev_)
+            with m.If(popA):
+                m.d.comb += [rport.addr.eq(ea_), rport.we.eq(1),
+                             rport.wdata.eq(Mux(popB, Mux(q.h[1], hd, q.d[1]),
+                                                Mux(q.h[0], hd, q.d[0])))]
+            npop = Signal(2)
+            m.d.comb += npop.eq(popB + popA)
+            pop = npop
+            n0 = Signal(range(QD + 1))
+            m.d.comb += n0.eq(q.cnt - npop)
+            for qi in range(QD):
+                def shf(lst):
+                    g = lambda j: lst[j] if j < QD else 0
+                    return Mux(npop == 2, g(qi + 2), Mux(npop == 1, g(qi + 1), lst[qi]))
+                q_na, q_nd, q_nv, q_nh = shf(q.a), shf(q.d), shf(q.v), shf(q.h)
+                m.d.sync += [q.a[qi].eq(q_na), q.d[qi].eq(q_nd), q.v[qi].eq(q_nv), q.h[qi].eq(q_nh)]
+                with m.If(mv_patch & q_nh):
+                    m.d.sync += [q.d[qi].eq(hd), q.h[qi].eq(0)]
+                for kq in range(3):
+                    with m.If(q.pv[kq] & (n0 + kq == qi)):
+                        m.d.sync += [q.a[qi].eq(q.pa[kq]), q.d[qi].eq(q.pd[kq]), q.v[qi].eq(1),
+                                     q.h[qi].eq(q.ph[kq])]
         hqa = Signal(LB)
         hqd = Signal(PB)
         hqv = Signal()
         qbusy = Signal()
-        m.d.comb += qbusy.eq(qEv[0] | qOv[0] | hqv)
-        for wport, qa, qd, qv, qh in ((wE, qEa, qEd, qEv, qEh), (wO, qOa, qOd, qOv, qOh)):
-            with m.If(qv[0]):
-                m.d.comb += [wport.addr.eq(qa[0]), wport.data.eq(Mux(qh[0], hd, qd[0])),
-                             wport.en.eq(1)]
-            m.d.sync += [qa[0].eq(qa[1]), qd[0].eq(qd[1]), qv[0].eq(qv[1]), qh[0].eq(qh[1]),
-                         qa[1].eq(qa[2]), qd[1].eq(qd[2]), qv[1].eq(qv[2]), qh[1].eq(qh[2]),
-                         qv[2].eq(0)]
+        qroom = Signal()        # room for one more move (<= 3 entries per bank)
+        m.d.comb += [qbusy.eq(queues[0].v[0] | queues[1].v[0] | hqv),
+                     qroom.eq((queues[0].cnt <= QD - 3) & (queues[1].cnt <= QD - 3))]
         with m.If(hqv):
             m.d.comb += [hd_w.addr.eq(hqa), hd_w.data.eq(hqd), hd_w.en.eq(1)]
             m.d.sync += hqv.eq(0)
@@ -507,31 +552,44 @@ class Core(Elaboratable):
             #       binary -> imply/conflict. else start the 2-literal/cycle scan (SC).
             END_BIT, BIN_BIT = 17, 16
 
-            def list_end():
+            def list_end(direct=True):
                 # watch list of f done: continue with the next trail literal, using the
-                # prefetched trail literal and list head when available
+                # prefetched trail literal and list head when available (directly, if no
+                # move writes are pending: the new list may contain a just-moved clause)
                 m.d.sync += [qhead.eq(qhead + 1), pf_state.eq(0)]
                 with m.If(pf_state == 3):
                     m.d.sync += [f.eq(pf_lit ^ 1), prev.eq(NULL), cur.eq(pf_head)]
-                    m.next = "P3"
+                    if direct:
+                        with m.If(~qbusy & (pf_head != NULL)):
+                            pla = Signal(18)
+                            m.d.comb += pla.eq(pf_head[1:] + Mux(pf_head[0], 3, 1))
+                            st_read2(pla, pf_head[1:] + Mux(pf_head[0], 2, 4))
+                            issue_pos23(pf_head[1:])
+                            m.d.sync += [c.eq(pf_head[1:]), s.eq(pf_head[0]), lpar.eq(pla[0]),
+                                         posv.eq(b_free)]
+                            m.next = "VB"
+                        with m.Else():
+                            m.next = "P3"
+                    else:
+                        m.next = "P3"
                 with m.Else():
                     m.next = "PROP"
 
             def issue_pos23(cc):
                 # read positions 2 (c+5) and 3 (c+6) on port B; usable iff b_free
                 x = Signal(18)
-                m.d.comb += x.eq(cc + 5)
+                m.d.comb += [x.eq(cc + 5), breq.eq(1)]
                 with m.If(x[0]):
                     m.d.comb += [wO.raddr.eq(x[1:]), wE.raddr.eq((cc + 6)[1:])]
                 with m.Else():
                     m.d.comb += [wE.raddr.eq(x[1:]), wO.raddr.eq((cc + 6)[1:])]
 
-            def start_visit(ptr):
+            def start_visit(ptr, direct=True):
                 p = Signal(PB)
                 m.d.comb += p.eq(ptr)
                 m.d.sync += [cur.eq(p), c.eq(p[1:]), s.eq(p[0])]
                 with m.If(p == NULL):
-                    list_end()
+                    list_end(direct)
                 with m.Else():
                     la = Signal(18)
                     m.d.comb += la.eq(p[1:] + Mux(p[0], 3, 1))
@@ -567,15 +625,55 @@ class Core(Elaboratable):
             with m.State("P3"):
                 with m.If(~qbusy):              # queued writes of a move must land first
                     start_visit(cur)
-            def sc_decide(cont, norepl=None):
+            def do_move(Lx, lposx, lendx):
+                # replacement Lx at position lposx: Lx -> slot s, f -> lposx; c leaves the
+                # list of f and is pushed on the list of Lx. All store writes are queued.
+                Lq = Signal(LB)
+                m.d.comb += Lq.eq(Lx)
+                plink = Signal(18)
+                m.d.comb += plink.eq(prev[1:] + Mux(prev[0], 3, 1))
+                items = [
+                    (c + Mux(s, 3, 1), C(0, 18), C(1, 1), 1),     # link: data = old head[L]
+                    (c + Mux(s, 4, 2), Lq, C(1, 1), 0),
+                    (c + 3 + lposx, Cat(f, C(0, 4), lendx), C(1, 1), 0),
+                    (plink, nxt, prev != NULL, 0),
+                ]
+                isig = []
+                for (ad, da, va, hh) in items:
+                    sa_ = Signal(18)
+                    sd_ = Signal(18)
+                    sv_ = Signal()
+                    m.d.comb += [sa_.eq(ad), sd_.eq(da), sv_.eq(va)]
+                    isig.append((sa_, sd_, sv_, hh))
+                for b, q in enumerate(queues):
+                    inb = [iv & (ia[0] == b) for (ia, idd, iv, hh) in isig]
+                    pos = []
+                    acc = C(0, 3)
+                    for x in inb:
+                        pos.append(acc)
+                        acc = acc + x
+                    for kk in range(3):
+                        for (ia, idd, iv, hh), x, ps in zip(isig, inb, pos):
+                            with m.If(x & (ps == kk)):
+                                m.d.comb += [q.pa[kk].eq(ia[1:]), q.pd[kk].eq(idd),
+                                             q.pv[kk].eq(1), q.ph[kk].eq(hh)]
+                m.d.comb += hd_r.addr.eq(Lq)    # old head[L] -> link word (patched next cycle)
+                hd_write(Lq, cur)
+                m.d.sync += [hqa.eq(f), hqd.eq(nxt), hqv.eq(prev == NULL), mv_patch.eq(1)]
+
+            def sc_decide(cont, norepl=None, found=None):
                 fa = a2v & nonfalse(vb_r.data, a2w)
                 fb = b2v & nonfalse(vc_r.data, b2w)
+
+                def to_r0(w, ps):
+                    m.d.sync += [L.eq(w[:LB]), lpos.eq(ps), lend.eq(w[END_BIT])]
+                    m.next = "R0"
+                if found is None:
+                    found = to_r0
                 with m.If(fa):
-                    m.d.sync += [L.eq(a2w[:LB]), lpos.eq(p2pos), lend.eq(a2w[END_BIT])]
-                    m.next = "R0"
+                    found(a2w, p2pos)
                 with m.Elif(fb):
-                    m.d.sync += [L.eq(b2w[:LB]), lpos.eq(p2pos + 1), lend.eq(b2w[END_BIT])]
-                    m.next = "R0"
+                    found(b2w, p2pos + 1)
                 with m.Elif(a2w[END_BIT] | (b2v & b2w[END_BIT])):
                     if norepl is None:
                         m.next = "NOREPL"
@@ -592,15 +690,19 @@ class Core(Elaboratable):
                 m.d.sync += [nxt.eq(Mux(lpar, dO, dE)[:PB]), other.eq(ow[:LB]),
                              obin.eq(ow[BIN_BIT])]
                 m.d.comb += vi_r.addr.eq(var(ow))
+                qne = queues[0].v[0] | queues[1].v[0]
+                m.d.comb += a_drain.eq(qne & posv)
+                m.d.sync += p45v.eq(~qne)
                 with m.If(posv):
                     # positions 2,3 arrived on port B: read their values now, and
-                    # positions 4,5 on port A
+                    # positions 4,5 on port A (unless port A drains the write FIFOs)
                     pa = Mux(c[0], dbE, dbO)
                     pb = Mux(c[0], dbO, dbE)
                     m.d.sync += [a2w.eq(pa), b2w.eq(pb), a2v.eq(1), b2v.eq(~pa[END_BIT]),
                                  p2pos.eq(2)]
                     m.d.comb += [vb_r.addr.eq(var(pa)), vc_r.addr.eq(var(pb))]
-                    st_read2(c + 7, c + 8)
+                    with m.If(~qne):
+                        st_read2(c + 7, c + 8)
                 with m.Else():
                     st_read2(c + 5, c + 6)
                 m.next = "VC"
@@ -638,9 +740,14 @@ class Core(Elaboratable):
                 with m.Elif(posv):
                     # values of positions 2,3 are here already
                     def cont_scan():
-                        m.d.sync += [a2w.eq(wa), b2w.eq(wb), b2v.eq(~wa[END_BIT]), p2pos.eq(4),
-                                     sb.eq(6), ounas.eq(~v_assigned)]
-                        m.next = "SC0"
+                        m.d.sync += ounas.eq(~v_assigned)
+                        with m.If(p45v):
+                            m.d.sync += [a2w.eq(wa), b2w.eq(wb), b2v.eq(~wa[END_BIT]),
+                                         p2pos.eq(4), sb.eq(6)]
+                            m.next = "SC0"
+                        with m.Else():
+                            m.d.sync += sb.eq(4)
+                            m.next = "SCX"
 
                     def norepl_inline():
                         with m.If(~v_assigned):
@@ -649,7 +756,23 @@ class Core(Elaboratable):
                             goto_next()
                         with m.Else():
                             m.next = "CONFL"
-                    sc_decide(cont_scan, norepl_inline)
+                    def move_inline(w, ps):
+                        # replacement at position 2/3: do the move here if the write
+                        # FIFOs have room (else via R0) and continue with nxt
+                        with m.If(qroom):
+                            do_move(w[:LB], ps, w[END_BIT])
+                            m.d.sync += [cur.eq(nxt), c.eq(nxt[1:]), s.eq(nxt[0]),
+                                         lpar.eq(nla[0]), posv.eq(b_free)]
+                            with m.If(pf_state == 1):
+                                m.d.sync += pf_state.eq(0)      # head port used by the move
+                            with m.If(nxt == NULL):
+                                list_end(direct=False)
+                            with m.Else():
+                                m.next = "VB"
+                        with m.Else():
+                            m.d.sync += [L.eq(w[:LB]), lpos.eq(ps), lend.eq(w[END_BIT])]
+                            m.next = "R0"
+                    sc_decide(cont_scan, norepl_inline, move_inline)
                 with m.Else():
                     m.d.sync += [ounas.eq(~v_assigned), a2w.eq(wa), b2w.eq(wb), a2v.eq(1),
                                  b2v.eq(~wa[END_BIT]), p2pos.eq(2), sb.eq(4)]
@@ -661,6 +784,9 @@ class Core(Elaboratable):
                 def c0():
                     m.next = "SCW"
                 sc_decide(c0)
+            with m.State("SCX"):
+                st_read2(c + 3 + sb, c + 4 + sb)
+                m.next = "SCW"
             with m.State("SCW"):
                 w1a = Mux(c[0], dE, dO)
                 w1b = Mux(c[0], dO, dE)
@@ -688,44 +814,9 @@ class Core(Elaboratable):
             # All writes of the move are queued here (they drain over the next 1-3 cycles
             # through port B of each bank) and the next visit starts.
             with m.State("R0"):
-                plink = Signal(18)
-                m.d.comb += plink.eq(prev[1:] + Mux(prev[0], 3, 1))
-                items = [
-                    (c + Mux(s, 3, 1), C(0, 18), C(1, 1)),     # data = old head[L], see qh
-                    (c + Mux(s, 4, 2), L, C(1, 1)),
-                    (c + 3 + lpos, Cat(f, C(0, 4), lend), C(1, 1)),
-                    (plink, nxt, prev != NULL),
-                ]
-                isig = []
-                for (ad, da, va) in items:
-                    sa_ = Signal(18)
-                    sd_ = Signal(18)
-                    sv_ = Signal()
-                    m.d.comb += [sa_.eq(ad), sd_.eq(da), sv_.eq(va)]
-                    isig.append((sa_, sd_, sv_))
-                for b, (wport, qa, qd, qv, qh) in enumerate(((wE, qEa, qEd, qEv, qEh),
-                                                              (wO, qOa, qOd, qOv, qOh))):
-                    inb = [iv & (ia[0] == b) for (ia, idd, iv) in isig]
-                    pos = []
-                    acc = C(0, 3)
-                    for x in inb:
-                        pos.append(acc)
-                        acc = acc + x
-                    for kk in range(3):
-                        ea = Signal(AB - 1, name=f"ea{b}{kk}")
-                        ed = Signal(18, name=f"ed{b}{kk}")
-                        ev = Signal(name=f"ev{b}{kk}")
-                        eh = Signal(name=f"eh{b}{kk}")
-                        for n_, ((ia, idd, iv), x, ps) in enumerate(zip(isig, inb, pos)):
-                            with m.If(x & (ps == kk)):
-                                m.d.comb += [ea.eq(ia[1:]), ed.eq(idd), ev.eq(1), eh.eq(n_ == 0)]
-                        # everything is queued; the link word (old head[L], read in this
-                        # cycle) is first in its bank, so it drains next cycle when hd holds it
-                        m.d.sync += [qa[kk].eq(ea), qd[kk].eq(ed), qv[kk].eq(ev), qh[kk].eq(eh)]
-                m.d.comb += hd_r.addr.eq(L)     # old head[L] -> link word (drains next cycle)
-                hd_write(L, cur)
-                m.d.sync += [hqa.eq(f), hqd.eq(nxt), hqv.eq(prev == NULL)]
-                start_visit(nxt)
+                with m.If(qroom):
+                    do_move(L, lpos, lend)
+                    start_visit(nxt, direct=False)
 
             # ======== conflict analysis ========
             with m.State("CONFL"):

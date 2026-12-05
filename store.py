@@ -1,4 +1,4 @@
-"""Clause-store bank: 18-bit words, port A read-only, port B read or write.
+"""Clause-store bank: 18-bit words, ports A and B each read or write.
 
 prim=True (synthesis): built from DP16KD block RAMs in 1Kx18 mode, with the
 block-select mux on the registered high address bits. prim=False: a behavioural
@@ -17,6 +17,8 @@ class StoreBank(Elaboratable):
         aw = (depth - 1).bit_length()
         self.a_addr = Signal(aw)
         self.a_data = Signal(18)
+        self.a_we = Signal()
+        self.a_wdata = Signal(18)
         self.b_addr = Signal(aw)
         self.b_we = Signal()
         self.b_wdata = Signal(18)
@@ -29,7 +31,9 @@ class StoreBank(Elaboratable):
             ra = mem.read_port()
             rb = mem.read_port()
             w = mem.write_port()
-            m.d.comb += [ra.addr.eq(self.a_addr), self.a_data.eq(ra.data),
+            wa = mem.write_port()
+            m.d.comb += [wa.addr.eq(self.a_addr), wa.data.eq(self.a_wdata), wa.en.eq(self.a_we),
+                         ra.addr.eq(self.a_addr), self.a_data.eq(ra.data),
                          rb.addr.eq(self.b_addr), self.b_data.eq(rb.data),
                          w.addr.eq(self.b_addr), w.data.eq(self.b_wdata), w.en.eq(self.b_we)]
             return m
@@ -42,7 +46,8 @@ class StoreBank(Elaboratable):
                       p_CSDECODE_A="0b000", p_CSDECODE_B="0b000", p_WRITEMODE_A="NORMAL",
                       p_WRITEMODE_B="NORMAL", p_GSR="AUTO",
                       i_CLKA=ClockSignal(), i_CLKB=ClockSignal(), i_CEA=1, i_CEB=1,
-                      i_OCEA=1, i_OCEB=1, i_RSTA=0, i_RSTB=0, i_WEA=0,
+                      i_OCEA=1, i_OCEB=1, i_RSTA=0, i_RSTB=0,
+                      i_WEA=self.a_we & (self.a_addr[10:] == k),
                       i_WEB=self.b_we & (self.b_addr[10:] == k))
             for p in "AB":
                 for i in range(3):
@@ -55,7 +60,7 @@ class StoreBank(Elaboratable):
                 kw[f"i_ADA{i + 4}"] = self.a_addr[i]
                 kw[f"i_ADB{i + 4}"] = self.b_addr[i]
             for i in range(18):
-                kw[f"i_DIA{i}"] = 0
+                kw[f"i_DIA{i}"] = self.a_wdata[i]
                 kw[f"i_DIB{i}"] = self.b_wdata[i]
                 kw[f"o_DOA{i}"] = doa[k][i]
                 kw[f"o_DOB{i}"] = dob[k][i]
