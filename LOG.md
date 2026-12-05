@@ -14,3 +14,6 @@ Format: time (UTC) | tag | commit | what changed | result
 2026-12-05 14:25 | submission-4 | b883a0d (branch sub4 = f3c2127 + clock 60 MHz) | SLS + store 56K (STORE_WORDS 53248) + VAR_BITS 11, 92 BRAM; 60 MHz for margin (board build at 62.5 had Fmax 63.7); board 20x2 0 wrong at 62.5 | entry 17: done, RANK 1: 18 solved (16 SAT, 2 UNSAT), 0 wrong, PAR-2 309.0, chip_share 0.1585 (logic 12850, ff 2645, bram 92, dsp 1), score 358.0; site build 982 s. Turing 359.5, Lovelace 361.9. 059 solved at 199.8 s (lucky).
 
 2026-12-05 17:28 | submission-5 | 123eaaa | + G1 EMA restarts (algorithm.md), 62.5 MHz; board 20x2 0 wrong, PAR-2 on set 94.5 vs 105.9 (Luby) | pending
+  -> submission-5 was still queued; replaced by submission-6 (same entry 20).
+
+2026-12-05 17:45 | submission-6 | f305283 | 123eaaa + store BRAMs in 2Kx9 mode + posted AN4 write (build-time fix: router congestion; local nextpnr ~5-11 min), 62.5 MHz; vsim 70/70, board 20x2 0 wrong | entry 20 pending
