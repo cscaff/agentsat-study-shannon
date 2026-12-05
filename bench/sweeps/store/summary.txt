@@ -1,0 +1,13 @@
+[v1 S=61440] solved 12/28 wrong 0 est_par2_50MHz 232.2
+[M1 S=61440] solved 12/28 wrong 0 est_par2_50MHz 240.2
+[G1 S=61440] solved 13/28 wrong 0 est_par2_50MHz 222.8
+[M1G1 S=61440] solved 13/28 wrong 0 est_par2_50MHz 221.9
+[v1 S=45056] solved 13/28 wrong 0 est_par2_50MHz 230.9
+[M1 S=45056] solved 12/28 wrong 0 est_par2_50MHz 241.3
+[G1 S=45056] solved 12/28 wrong 0 est_par2_50MHz 244.2
+[M1G1 S=45056] solved 12/28 wrong 0 est_par2_50MHz 242.1
+[v1 S=28672] (see csv)
+[v1 S=53248] solved 12/28 wrong 0 est_par2_50MHz 243.5
+[G1 S=53248] solved 14/28 wrong 0 est_par2_50MHz 218.7
+[M1G1 S=53248] solved 12/28 wrong 0 est_par2_50MHz 233.6
+DONE

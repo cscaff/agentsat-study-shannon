@@ -9,10 +9,51 @@ Budget: /srv/status/budget.txt ($500 whole study, shared). Log of submissions: L
 - Ground truth / difficulty: bench/ground_truth.csv (made by the `ref` teammate).
 
 ## Scoring reminders
-- score = PAR-2 x (1 + chip_share); unsolved = 2T (T=200 s alpha, 1000 s final).
-- One more solved instance is worth ~1.4% of PAR-2 each; area matters less than speed
-  but 100 BRAMs ~ +12% score, so don't waste BRAM.
+- score = PAR-2 x (1 + chip_share); unsolved = 2T (T=200 s alpha/70 inst, 1000 s final/140 held-out).
+- chip_share = 1/4 (LUT/83640 + FF/83640 + BRAM/208 + DSP/156), resources = entry minus SoC
+  baseline (/rules sec. 7; reproduces every leaderboard entry to 4 decimals). Ours (entry 4):
+  9426 LUT, 1812 FF, 98 BRAM -> 0.1514. Lovelace v3: 6762/1987/54 -> 0.0911.
+- Marginal cost at our alpha numbers (PAR-2 332): 1 BRAM = +0.0012 share = +0.40 score;
+  1K LUT = +0.0030 = +0.99 score; 1K FF = +0.99 score. One more solved instance = -(400-t)/70
+  PAR-2 = ~-6.4 score = ~16 BRAM = ~6.5K LUT. Final round (PAR-2 ~1600): 1 instance =
+  ~0.85% of score = only ~8 BRAM (1 BRAM = 0.105% of score in both rounds).
 - Wrong UNSAT is fatal. Abort must reset everything incl. RNG.
+
+## Area study (ref, 2026-12-05): store size / max_vars / CDCL options / SLS
+C model at 200 s @62.5 MHz (cap 1.25e10 est cycles), 28 ever-solvable instances, rest = 2T;
+script bench/store_table.py, data bench/sweeps/store/. Store K = physical words (logical =
+K*1024-4096). SLS = dedicated sls.py engine (vars<=511, lits<=4K, ~16 BRAM, +1.5K LUT/+0.8K FF
+assumed), adds MRB0-034/035/036. BRAM = store + per-var + SLS. Score = estimate.
+| CDCL | store | VAR_BITS | BRAM | CDCL alone | CDCL+SLS |
+|---|---|---|---|---|---|
+| v1 (= entry 4) | 64K | 12 | 98/114 | 12, 332.6, 383.0 | 15, 316.8, 373.0 |
+| v1 | 64K | 11 | 84/100 | 12, 332.6, 377.4 | 15, 316.8, 367.7 |
+| G1 | 64K | 11 | 84/100 | 13, 328.5, 372.6 | 16, 312.5, 362.7 |
+| M1G1 | 64K | 11 | 84/100 | 13, 328.2, 372.3 | 16, 312.3, 362.5 |
+| v1 | 56K | 11 | 76/92 | 12, 336.2, 378.2 | 15, 320.4, 368.8 |
+| **G1** | **56K** | **11** | **76/92** | 14, 326.0, 366.7 | **17, 310.0, 356.8** |
+| M1G1 | 56K | 11 | 76/92 | 12, 333.0, 374.6 | 15, 316.4, 364.1 |
+| v1 | 48K | 11 | 68/84 | 13, 331.0, 369.2 | 16, 315.2, 359.8 |
+| G1 | 48K | 11 | 68/84 | 12, 336.4, 375.2 | 15, 320.6, 365.9 |
+| v1 | 32K | 11 | 52/68 | 10, 346.0, 379.3 | 13, 330.1, 370.4 |
+(cells: solved, PAR-2, score; M1 alone is worse than v1 at 200 s.)
+- Systematic effect of the store = FIT (load needs NL+3NC <= logical-1024): 64K rejects 1
+  public instance, 56K 5 (+160/169/207/208, none solved by us), 48K 14 (incl. MRB0-196, a
+  0 s UNSAT solve for us, and 3 other pysat-solvable UNSATs), 32K 28 (loses 100/195 too).
+  Beyond fit, store size is noise: a "lottery" of MRB0-009/049/059/061/195/e234 flips
+  per config (+-2 solved); 10 instances are solved by every config.
+- max_vars: 2047 (VAR_BITS 11) loses only MRB0-129/171 (2365/2520 vars, never solved by us)
+  and saves 14 BRAM; 1023 also loses 100/195/196 (solved) - no.
+- Per-var BRAM at VAR_BITS 12 (sum 34 = 98-64, matches the build): head 8192x17 8, vinfo
+  4096x14 4, reason 4096x16 4, trail 4096x13 4, stamp 4096x16 4, vprev 3, vnext 3, valB 1,
+  valC 1, seen 1, phase 1. At VAR_BITS 11: 20 (each array halves; 1-bit arrays stay 1).
+  Packing at 12 bits saves little: trail as 12-bit var only (sign = value) 4->3, stamp 12
+  bits 4->3, seen+phase in one memory if ports allow 2->1. Store dominates.
+- RECOMMENDATION: CDCL+SLS, store 56K (2 banks x 28K, STORE_WORDS 53248), VAR_BITS 11,
+  EMA restarts (-G 1, cheap in HW; M1 only if time: it helps at 1000 s, not at 200 s).
+  ~92 BRAM (-6 vs entry 4 while adding SLS), est. score ~357-369 (G1 vs v1; noise +-1 inst).
+  Do not go to 48K: it saves 8 more BRAM (~3 score) but loses MRB0-196 (~6.6 score) and 20%
+  of instances by fit, which is worse in the final (1 instance = ~8 BRAM there).
 
 ## Architecture v1 (CDCL in hardware) — the spec both HW and C model follow
 Sizes (parameters): VAR_BITS=12 (max_vars 4095), store of 64K words (16-bit clause ptr).
