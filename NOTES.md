@@ -133,6 +133,17 @@ main hardware debugging tool.
   `python tools/vsim/compare.py -c 5000 --cmodel <cdcl> /srv/instances/*.xz` (all 70 match,
   incl. SLS wins 058/066/7c20 at 5dfae50). pytest now ~29 min with -n 3 (SLS adds sim cost).
   PROFILE=1 Vtop prints a per-FSM-state cycle histogram (state names: tools/vsim/states.txt).
+- 56K/VB11 (e9ac894, f3c2127): store 2 banks x 28K (STORE_WORDS 53248), VAR_BITS 11, MAX_VARS
+  2047 (= cdcl -N 2047). Store word layouts now derive flag padding from LB (they had hard-coded
+  13-bit lits: VB=11 gave invalid models before the fix). 92 user DP16KD, 9.7K LUT4, 2.7K FF;
+  PnR at 62.5: Fmax 65.2 (local), 63.7 (board build); clock back to 62.5 MHz.
+- G1 (9984810): EMA restarts per algorithm.md. LBD = 1 + distinct levels of the non-UIP learned
+  literals, from a 14-entry register set filled one cycle after AN4 (no BRAM); EMAs updated in
+  AF0, restart test in RC. Core(ema=True) default; ema_min_since/ema_min_conflicts params (and
+  hwmodel params) only for short sims (test_ema_restarts). PnR 62.5: Fmax 66.5, 1590 s.
+  vsim vs `cdcl -S 53248 -N 2047 -G 1`: 70/70 at -c 5000, 8 instances at -c 40000 all match.
+  Board (123eaaa, 20 inst x2): 0 wrong, PAR-2 94.5 on the set (f3c2127 Luby: 105.9);
+  061 19 s, e234 81 s, 049 80 s, 036 (SLS) 97 s.
 - Board: tools/board_run.py (BR_REPEAT=2 checks reproducibility; INFO column 8 = SLS answered).
   83e9934: 20/20 correct. 5db8dcc (SLS, 50 MHz): 20 instances x2, 0 wrong, repeats within 3 cycles
   (SoC counter stop delay), board cycles = Verilator cycles.
