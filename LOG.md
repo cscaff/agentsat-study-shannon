@@ -9,3 +9,6 @@ Format: time (UTC) | tag | commit | what changed | result
 - 2026-12-04: entry 1 ended in 'error' with 69/70 instances done (MRB0-018 never ran); no detail given by /progress or /log. Site later said: PlatformFailure, MRB0-018 failed on 3 boards that also failed the self-test (platform's fault).
 
 2026-12-05 11:45 | submission-3 | a7805af | CDCL + concurrent probSAT SLS engine (sls.py, +16 BRAM), clock 50 MHz (62.5 failed timing with SLS); board 20 inst x2 0 wrong, SLS adds 034/035/036 | pending
+  -> entry 13 REJECTED at build: "build_timeout: the build took 91.8 minutes; the limit is 60" (local builds of the same commit took ~20 min). Did not use the entry limit.
+
+2026-12-05 14:25 | submission-4 | b883a0d (branch sub4 = f3c2127 + clock 60 MHz) | SLS + store 56K (STORE_WORDS 53248) + VAR_BITS 11, 92 BRAM; 60 MHz for margin (board build at 62.5 had Fmax 63.7); board 20x2 0 wrong at 62.5 | pending
