@@ -184,6 +184,20 @@ main hardware debugging tool.
   6.7K (Turing); each -1K LUT = -0.9 score (-3K = -2.8). Free extra if timing allows:
   clock 60 -> 66.67 MHz = ~-0.9 score (all times x0.9).
 
+## Heuristics study (ref, 2026-12-06) — data bench/sweeps/heur/, C model opts -A/-B/-Q
+Base G1 -S 53248 -N 2047; 24 CDCL-relevant public instances at 1000 s (6e10 cycles, 60 MHz);
+2 seeds (-Q: shuffled initial VMTF order). Solved at 200 s / 1000 s:
+| config | seed 0 | seed 1 |
+|---|---|---|
+| G1 (current) | 14 / 15 | 12 / 15 |
+| -A 1 target phases always (best trail since restart) | 11 / 11 | 10 / 11 |
+| -B 1 -A 2 stable/focused (4096 conflicts, doubling; stable = Luby x1024 + target phases) | 12 / 14 | 13 / 15 |
+- Target phases alone: clearly worse (-4). Mode switching: within noise (seed noise alone is
+  +-2 at 200 s; 061 39 s vs 225 s between seeds of G1). Only new solve: MRB0-009 once (292 s).
+- VSIDS not tried: needs a heap (log n BRAM r/w per bump + activity array, rescaling) — costlier
+  in HW than VMTF and VMTF is on par in software solvers. 
+- RECOMMEND: no change; keep G1. Final-round gains must come from speed (cycles/conflict).
+
 ## Team (session started 2026-12-05 03:30)
 - lead (me): coordination, submissions, LOG.md, NOTES.md.
 - `ref`: chip_share formula from site data; store size / max_vars / v2 CDCL (-M,-G) vs score sweep (C model).

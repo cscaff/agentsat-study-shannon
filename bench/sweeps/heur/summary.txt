@@ -1,0 +1,7 @@
+[G1 Q0] solved 15/24 wrong 0 est_par2_50MHz 187.9
+[A1 Q0] solved 11/24 wrong 0 est_par2_50MHz 224.3
+[B1A2 Q0] solved 14/24 wrong 0 est_par2_50MHz 202.4
+[G1 Q1] solved 15/24 wrong 0 est_par2_50MHz 200.0
+[A1 Q1] solved 11/24 wrong 0 est_par2_50MHz 267.4
+[B1A2 Q1] solved 15/24 wrong 0 est_par2_50MHz 191.1
+DONE
