@@ -15,6 +15,9 @@
 #define NIL 0xFFFFu
 typedef uint32_t u32; typedef uint64_t u64;
 
+static int TARGET = 0, MODES = 0, SHUFFLE = 0, STABLE_UNIT = 1024, MODE_FIRST = 4096;
+static u64 s_tgtcopy;
+static unsigned char *tgt;
 static int LUBY_UNIT = 256, REDUCE_FIRST = 2000, REDUCE_INC = 300, POLICY = 2, MINIMIZE = 0, EMA = 0, TIER2 = 6;
 static int last_lbd; static u64 ema_fast, ema_slow;
 static u32 STORE_WORDS = 61440, RESERVE = 0, LOAD_SLACK = 1024;
@@ -241,7 +244,7 @@ static void reduce(void) {
 
 /* ---- cost model: estimated cycles, ~1 access per memory per cycle ---- */
 static u64 cost(void) {
-    return 2 * s_dequeue            /* read trail lit, read head */
+    return s_tgtcopy + 2 * s_dequeue            /* read trail lit, read head */
          + 4 * s_visit              /* header/next, lit0, lit1, value of other (pipelined) */
          + 1 * s_scan               /* read lit + value (pipelined) */
          + 4 * s_move               /* 2 lit writes, unlink write, head r/w + next write */
@@ -337,7 +340,7 @@ int main(int argc, char **argv) {
             case 'L': LUBY_UNIT = x; break; case 'R': REDUCE_FIRST = x; break;
             case 'I': REDUCE_INC = x; break; case 'S': STORE_WORDS = x; break;
             case 'V': RESERVE = x; break; case 'P': POLICY = x; break; case 'M': MINIMIZE = x; break;
-            case 'G': EMA = x; break; case 'F': SLS_FLIPS = x; break; case 'Z': SLS_NOSEED = x; break; case 'X': SLS_ONLY = x; break; case 'Y': SLS_DRY = x; break; case 'W': SLS_WORDS = x; break; case 'T': TIER2 = x; break; case 'N': MAX_VARS = x; break;
+            case 'G': EMA = x; break; case 'F': SLS_FLIPS = x; break; case 'Z': SLS_NOSEED = x; break; case 'X': SLS_ONLY = x; break; case 'Y': SLS_DRY = x; break; case 'W': SLS_WORDS = x; break; case 'T': TIER2 = x; break; case 'N': MAX_VARS = x; break; case 'A': TARGET = x; break; case 'B': MODES = x; break; case 'Q': SHUFFLE = x; break; case 'U': STABLE_UNIT = x; break; case 'K': MODE_FIRST = x; break;
             default: fprintf(stderr, "bad option %s\n", argv[i - 1]); return 2;
             }
         } else if (!strcmp(argv[i], "-t")) trace = 1;
@@ -370,7 +373,7 @@ int main(int argc, char **argv) {
     val = calloc(N, 1); level = calloc(N, sizeof(int)); reason = calloc(N, sizeof(u32));
     trail = calloc(N, sizeof(int)); trail_lim = calloc(N + 1, sizeof(int));
     vprev = calloc(N, sizeof(int)); vnext = calloc(N, sizeof(int)); stamp = calloc(N, sizeof(u32));
-    phase = calloc(N, 1); seen = calloc(N, 1); lvlmark = calloc(N + 1, 1);
+    tgt = calloc(N, 1); phase = calloc(N, 1); seen = calloc(N, 1); lvlmark = calloc(N + 1, 1);
     out = calloc(N + 1, sizeof(int)); seen_list = calloc(N + 1, sizeof(int)); ana_stack = calloc(N + 1, sizeof(int));
     int *units = malloc((ncls_in + 1) * sizeof(int)), nunits = 0, empty = 0;
     int *cl = malloc((N + 1) * sizeof(int) * 2); unsigned char *mark = calloc(2 * N, 1);
@@ -412,16 +415,29 @@ int main(int argc, char **argv) {
     }
     /* VMTF init */
     first_v = last_v = 0; bumped = 0;
+    if (SHUFFLE) {   /* experiment only: permuted initial VMTF order */
+        int *perm = malloc((nvars + 1) * sizeof(int)); u32 x = 0x9E3779B9u * (u32)SHUFFLE;
+        for (int v = 1; v <= nvars; v++) perm[v] = v;
+        for (int v = nvars; v > 1; v--) { x ^= x << 13; x ^= x >> 17; x ^= x << 5; int j = 1 + x % v; int t = perm[v]; perm[v] = perm[j]; perm[j] = t; }
+        for (int i = 1; i <= nvars; i++) { q_append(perm[i]); stamp[perm[i]] = (u32)++bumped; }
+        free(perm);
+    } else
     for (int v = 1; v <= nvars; v++) { q_append(v); stamp[v] = (u32)++bumped; }
     search_v = last_v;
     stamp[0] = 0; /* search_v==0 only if nvars==0 */
     {
         u64 restart_count = 0, restart_limit = LUBY_UNIT; u64 lu = 1, lv = 1;
         long learned_since_reduce = 0, reduce_limit = REDUCE_FIRST;
+        int stable = 0; u64 mode_start = 0, mode_len = MODE_FIRST; int tgt_best = 0;
         for (;;) {
             u32 confl = propagate();
             if (confl != NIL) {
                 if (dlevel == 0) { result = 2; break; }
+                if (TARGET && (TARGET == 1 || stable) && trail_lim[dlevel] > tgt_best) {
+                    tgt_best = trail_lim[dlevel];
+                    for (int i = 0; i < tgt_best; i++) tgt[trail[i] >> 1] = !(trail[i] & 1);
+                    s_tgtcopy += tgt_best;
+                }
                 if (analyze(confl) < 0) { result = 0; info = 3; break; }
                 backtrack(bt_level);
                 if (outn == 1) assign(out[0], 0, NIL);
@@ -447,10 +463,15 @@ int main(int argc, char **argv) {
                 if ((s_conf & 255) == 0 && cost() >= cycle_cap) { result = 0; info = 9; break; }
                 continue;
             }
-            if (EMA ? (restart_count >= 50 && s_conf > 4096 && ema_fast * 4 > ema_slow * 5) : restart_count >= restart_limit) {
-                backtrack(0); restart_count = 0; s_restarts++;
+            if (MODES && s_conf - mode_start >= mode_len) {   /* focused <-> stable */
+                stable = !stable; mode_start = s_conf; if (!stable) mode_len *= 2;
+                backtrack(0); restart_count = 0; s_restarts++; tgt_best = 0;
+                lu = lv = 1; restart_limit = STABLE_UNIT;
+            } else
+            if ((EMA && !stable) ? (restart_count >= 50 && s_conf > 4096 && ema_fast * 4 > ema_slow * 5) : restart_count >= restart_limit) {
+                backtrack(0); restart_count = 0; s_restarts++; if (TARGET != 3) tgt_best = 0;
                 if ((lu & (0 - lu)) == lv) { lu++; lv = 1; } else lv *= 2;
-                restart_limit = lv * LUBY_UNIT;
+                restart_limit = lv * (stable ? STABLE_UNIT : LUBY_UNIT);
             }
             if (learned_since_reduce >= reduce_limit || (RESERVE && top > STORE_WORDS - RESERVE && learned_since_reduce > 0)) {
                 backtrack(0); reduce();
@@ -461,7 +482,7 @@ int main(int argc, char **argv) {
             if (!v) { result = 1; break; }
             search_v = v;
             s_dec++; dlevel++; trail_lim[dlevel] = trail_size;
-            int l = 2 * v + (phase[v] ? 0 : 1);
+            int l = 2 * v + (((TARGET && (TARGET != 2 || stable)) ? tgt[v] : phase[v]) ? 0 : 1);
             if (trace) printf("d %d\n", (l & 1) ? -v : v);
             assign(l, dlevel, NIL);
         }
