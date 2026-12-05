@@ -92,7 +92,7 @@ def solve(nv, cls, limit_s):
         ok = all(abs(m) == i + 1 for i, m in enumerate(model))
         s = set(model)
         ok = ok and all(any(l in s for l in c) for c in cls)
-        return ('SAT' if ok else 'BAD_MODEL'), cyc, None, None
+        return ('SAT' if ok else 'BAD_MODEL'), cyc, app.read(INFO), None   # INFO 8: SLS answered
     if res == 2:
         return 'UNSAT', cyc, None, None
     if res == 0:
