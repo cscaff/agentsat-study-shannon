@@ -44,7 +44,9 @@ def var(lit):
 class Core(Elaboratable):
     def __init__(self, depth=DEPTH, limit=DEPTH - 4096, load_slack=1024, luby_shift=8,
                  reduce_first=2000, reduce_inc=300, stamp_bits=16, prim=True, ema=True,
-                 ema_min_since=50, ema_min_conflicts=4096):
+                 ema_min_since=50, ema_min_conflicts=4096, alt_depth=None, alt_limit=None):
+        # alt_depth/alt_limit: second store geometry used while `alt` is high (SLS-in-store
+        # mode: the SLS owns the store words [alt_depth, depth), docs/sls.md)
         # ema: EMA restarts (algorithm.md G1, C model -G 1) instead of Luby; the two
         # ema_min_* thresholds are parameters only so that short simulations restart.
         # depth: physical store words. limit: STORE_WORDS of docs/algorithm.md; the
@@ -58,6 +60,13 @@ class Core(Elaboratable):
         self.ema = ema
         self.ema_min_since = ema_min_since
         self.ema_min_conflicts = ema_min_conflicts
+        self.alt_depth, self.alt_limit = alt_depth, alt_limit
+        self.alt = Signal()     # input, stable from before the load until abort
+        n_ovr = 0 if alt_depth is None else (depth - alt_depth) // 2 // 2048
+        assert alt_depth is None or (depth - alt_depth) % 4096 == 0 and \
+            alt_depth - alt_limit == depth - limit
+        self.banks = {nm: StoreBank(depth // 2, prim=prim, n_ovr=n_ovr)
+                      for nm in ("store_even", "store_odd")}
         self.reduce_first = reduce_first
         self.reduce_inc = reduce_inc
         self.stamp_bits = stamp_bits
@@ -97,7 +106,7 @@ class Core(Elaboratable):
             pass
 
         def bank(name):
-            bk = StoreBank(D // 2, prim=self.prim)
+            bk = self.banks[name]
             setattr(m.submodules, name, bk)
             r, w = _NS(), _NS()
             r.addr, r.data = Signal(AB - 1, name=name + "_ra"), bk.a_data
@@ -153,6 +162,7 @@ class Core(Elaboratable):
         cstart = Signal(18, init=0)
         wp = Signal(18, init=3)
         ut = Signal(18, init=self.depth - 1)    # unit clauses: stored downwards from the end
+        ut_init = Signal()
         lit_in = Signal(LB)
         scan = Signal(18)
         lpv = Signal()
@@ -286,7 +296,15 @@ class Core(Elaboratable):
             for q_ in range(NLV):
                 with m.If(lvn == q_):
                     m.d.sync += lvset[q_].eq(lq_l)
-        LIM = self.limit
+        if self.alt_depth is None:
+            LIM = self.limit
+        else:
+            LIM = Signal(18)
+            m.d.comb += LIM.eq(Mux(self.alt, self.alt_limit, self.limit))
+            D = Signal(18)
+            m.d.comb += D.eq(Mux(self.alt, self.alt_depth, self.depth))
+            for bk in self.banks.values():
+                m.d.comb += bk.ovr.eq(self.alt)
 
         result = Signal(2)
         info = Signal(32)
@@ -383,6 +401,11 @@ class Core(Elaboratable):
                 mag = Signal(32)
                 m.d.comb += mag.eq(Mux(x[31], -x, x))
                 with m.If(self.load_valid):
+                    if self.alt_depth is not None:
+                        # unit area starts below the (mode-dependent) top; the first word
+                        # of the stream is never a unit clause's terminator
+                        with m.If(~ut_init):
+                            m.d.sync += [ut.eq(D - 1), ut_init.eq(1)]
                     with m.If(x == 0):
                         with m.If(taut):
                             m.d.sync += [wp.eq(cstart + 3), taut.eq(0)]
@@ -1143,7 +1166,16 @@ class Solver(Elaboratable):
     (SLS only ever reports SAT). A CDCL give-up (DONE, RESULT 0) does not end the solve
     while SLS is still searching. `abort` resets both (SLS RNG back to its seed).
     sls=None disables the SLS engine (CDCL exactly as before).
+
+    SLS in the store (full-size store only): when the header (NVARS < 2^vbits, NCLAUSES <=
+    2^ncbits, NLITS <= 2^nlbits) says the instance may fit the SLS, `alt` mode is used:
+    the CDCL runs with STORE_WORDS 36864 (store words [0, 40960)) and the SLS memories
+    CLS/OCC/CST/CI/UL/UP live in the top 8 store pairs (16 DP16KD); VAR/OVAR stay separate.
+    Otherwise the SLS does not run and the CDCL has the whole store (STORE_WORDS 53248).
     """
+    ALT_DEPTH = 40960
+    ALT_LIMIT = 36864
+    SLS_EXT = ("cls", "occ", "cst", "ci", "ul", "up")
     # Largest instance we can hold (the store may still overflow -> REJECTED).
     # vars 1..NVAR-1 (C model -N 2047); the learned-clause scratch above `limit` (4096 words)
     # holds nvars + 3 words
@@ -1169,11 +1201,17 @@ class Solver(Elaboratable):
         self.result = Signal(2)
         self.info = Signal(32)
         self.model_val = Signal()
+        # SLS memories in the store only with the full-size store (tests with small stores
+        # keep the SLS's own memories)
+        self.shared = sls is not None and params.get("depth", DEPTH) == DEPTH
+        if self.shared:
+            params = dict(alt_depth=self.ALT_DEPTH, alt_limit=self.ALT_LIMIT, **params)
         self.core = Core(**params)
         self.sls = None
         if sls is not None:
             from sls import SLS
-            self.sls = SLS(**sls)
+            self.sls_params = dict(sls)
+            self.sls = SLS(**sls, **(dict(ext_mems=self.SLS_EXT) if self.shared else {}))
         self.sls_won = Signal()     # debug/tests: the SLS engine produced the answer
 
     def elaborate(self, platform):
@@ -1209,11 +1247,23 @@ class Solver(Elaboratable):
             m.d.sync += won_q.eq(0)
         with m.Elif(self.sls_won):
             m.d.sync += won_q.eq(1)
+        en = C(1, 1)
+        if self.shared:
+            sp = self.sls_params
+            alt = Signal()
+            m.d.comb += [
+                alt.eq((self.nvars != 0) & (self.nvars < (1 << sp.get("vbits", 9)))
+                       & (self.nclauses <= (1 << sp.get("ncbits", 11)))
+                       & (self.nlits <= (1 << sp.get("nlbits", 12)))),
+                core.alt.eq(alt),
+            ]
+            en = alt
+            self._wire_shared(m, sls, core)
         m.d.comb += [
-            sls.start.eq(self.start & ~self.abort),
+            sls.start.eq(self.start & ~self.abort & en),
             sls.nvars.eq(self.nvars),
             # the core only takes a word while load_ready (the shell holds it otherwise)
-            sls.load_valid.eq(self.load_valid & core.load_ready & ~self.abort),
+            sls.load_valid.eq(self.load_valid & core.load_ready & ~self.abort & en),
             sls.load_data.eq(self.load_data),
             sls.model_addr.eq(self.model_addr),
             sls.stop.eq(core_fin & ~self.sls_won),   # (stop would freeze the model port)
@@ -1224,3 +1274,26 @@ class Solver(Elaboratable):
             self.model_val.eq(Mux(self.sls_won, sls.model_val, core.model_val)),
         ]
         return m
+
+    def _wire_shared(self, m, sls, core):
+        """SLS memories -> top store pairs (4 per bank). 4K memories use 2 pairs."""
+        bE, bO = core.banks["store_even"], core.banks["store_odd"]
+        layout = {"cls": [(bE, 0), (bE, 1)], "cst": [(bE, 2)], "ci": [(bE, 3)],
+                  "occ": [(bO, 0), (bO, 1)], "ul": [(bO, 2)], "up": [(bO, 3)]}
+        for name, pairs in layout.items():
+            r, w, width, depth = sls.ports[name]
+            assert depth == 2048 * len(pairs)
+            if len(pairs) == 1:
+                (bk, j), = pairs
+                m.d.comb += [bk.oa_addr[j].eq(r.addr), r.data.eq(bk.oa_data[j][:width]),
+                             bk.ob_addr[j].eq(w.addr), bk.ob_we[j].eq(w.en),
+                             bk.ob_wdata[j].eq(w.data)]
+            else:
+                sel = Signal(name=f"{name}_rsel")
+                m.d.sync += sel.eq(r.addr[11])
+                (bk, j0), (_, j1) = pairs
+                m.d.comb += r.data.eq(Mux(sel, bk.oa_data[j1], bk.oa_data[j0])[:width])
+                for hi, j in ((0, j0), (1, j1)):
+                    m.d.comb += [bk.oa_addr[j].eq(r.addr[:11]), bk.ob_addr[j].eq(w.addr[:11]),
+                                 bk.ob_we[j].eq(w.en & (w.addr[11] == hi)),
+                                 bk.ob_wdata[j].eq(w.data)]

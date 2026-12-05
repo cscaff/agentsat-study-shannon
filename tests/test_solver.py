@@ -9,6 +9,13 @@ from slsmodel import SLSModel, fits
 SMALL_HW = dict(depth=4096, limit=2048, load_slack=256, luby_shift=2, reduce_first=6,
                 reduce_inc=2, stamp_bits=7, ema=False)
 FULL_MODEL = dict(store_words=53248, max_vars=2047, ema=True)   # Core defaults
+
+
+def full_model(n, cls):
+    """Model params of the full-size Solver: SLS-in-store mode (header fits the SLS)
+    runs the CDCL with STORE_WORDS 36864."""
+    alt = 0 < n < 512 and len(cls) <= 2048 and sum(map(len, cls)) <= 4096
+    return dict(FULL_MODEL, store_words=36864) if alt else FULL_MODEL
 SMALL_MODEL = dict(store_words=2048, load_slack=256, restart_base=4, reduce_first=6,
                    reduce_inc=2)
 
@@ -40,14 +47,16 @@ def check(n, cls, small=False, **kw):
     params = SMALL_HW if small else {}
     out = run_solver(n, cls, params=params, **kw)
     assert not out.get("timeout")
-    M = Model(n, cls, **(SMALL_MODEL if small else FULL_MODEL))
+    M = Model(n, cls, **(SMALL_MODEL if small else full_model(n, cls)))
     exp = M.solve()
     if out["sls_won"]:
         assert exp == 1
         check_sls_win(n, cls, out)
-        # CDCL counts: same instance with the SLS engine disabled
+        # CDCL counts: same instance with the SLS engine disabled (full store)
         out = run_solver(n, cls, params={**params, "sls": None}, **kw)
         assert not out.get("timeout")
+        M = Model(n, cls, **(SMALL_MODEL if small else FULL_MODEL))
+        M.solve()
     assert out["result"] == exp
     if exp == 1:
         a = set(out["model"])

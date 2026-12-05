@@ -28,9 +28,27 @@ def xs32(x):
     return x ^ (x << 5)[:32]
 
 
+class _P:
+    pass
+
+
 class SLS(Elaboratable):
-    def __init__(self, vbits=9, nlbits=12, ncbits=11, maxlen=64):
+    def __init__(self, vbits=9, nlbits=12, ncbits=11, maxlen=64, ext_mems=()):
         self.VB, self.NLB, self.NCB, self.MAXLEN = vbits, nlbits, ncbits, maxlen
+        self.ext_mems = set(ext_mems)   # memories provided from outside (see mem())
+        self.ports = {}                 # name -> (read, write, width, depth) for those
+        LB, NL, NC = vbits + 1, 1 << nlbits, 1 << ncbits
+        shapes = dict(cls=(LB + 1, NL), occ=(ncbits, NL), cst=(nlbits, NC), ci=(8 + vbits, NC),
+                      ul=(ncbits, NC), up=(ncbits, NC))
+        for name in self.ext_mems:
+            width, depth = shapes[name]
+            r, w = _P(), _P()
+            r.addr = Signal(range(depth), name=f"{name}_ra")
+            r.data = Signal(width, name=f"{name}_rd")
+            w.addr = Signal(range(depth), name=f"{name}_wa")
+            w.data = Signal(width, name=f"{name}_wd")
+            w.en = Signal(name=f"{name}_we")
+            self.ports[name] = (r, w, width, depth)
         self.start = Signal()
         self.stop = Signal()
         self.nvars = Signal(32)
@@ -57,6 +75,11 @@ class SLS(Elaboratable):
         NTB = 8
 
         def mem(name, width, depth):
+            if name in self.ext_mems:
+                # external memory (pairs at the top of the CDCL store, wired by Solver)
+                r, w, wd, dp = self.ports[name]
+                assert (wd, dp) == (width, depth)
+                return r, w
             mm = Memory(shape=width, depth=depth, init=[])
             m.submodules[name] = mm
             self.mems[name] = mm

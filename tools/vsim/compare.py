@@ -40,7 +40,17 @@ for line in out.splitlines():
         print(f"{n:22s} SLS-SAT  cycles={h['cycles']:>12s} flips={fl} conflicts_so_far={h['conflicts']} model_ok={h['model_ok']} "
               + ("MATCH" if same else f"MISMATCH hw={h} c={c}"), flush=True)
         continue
-    copt = ["-S", "53248", "-N", "2047", "-G", "1"] + (["-c", str(a.c)] if a.c else [])
+    # SLS-in-store mode (header fits the SLS): CDCL runs with STORE_WORDS 36864
+    nv = ncl = nlit = 0
+    for ln in open(os.path.join(tmp, n + ".cnf")):
+        if ln.startswith("p"):
+            nv = int(ln.split()[2])
+        elif ln[:1] not in "c%":
+            xs = ln.split()
+            ncl += xs.count("0")
+            nlit += sum(1 for x in xs if x != "0")
+    alt = 0 < nv < 512 and ncl <= 2048 and nlit <= 4096
+    copt = ["-S", "36864" if alt else "53248", "-N", "2047", "-G", "1"] + (["-c", str(a.c)] if a.c else [])
     co = subprocess.run([a.cmodel] + copt + [os.path.join(tmp, n + ".cnf")], capture_output=True, text=True).stdout
     c = dict(x.split("=") for x in co.split() if "=" in x)
     same = all(h[k] == c[k] for k in ("conflicts", "decisions", "props"))
