@@ -284,3 +284,9 @@ Order: (1) submit CDCL+SLS once verified; (2) store 56K (STORE_WORDS 53248) + VA
 - Entry 25 (837098b): 338.43, RANK 1 (Lovelace 343.46, Turing 344.95). 19 solved, PAR-2 297.86, share 0.1362.
   009 (30.7 s) and 059 (165.9 s) both solved; 059 is close to the 200 s limit (fragile on the alpha set).
 - Teammates idle. Remaining ideas are small (LUT trims ~0.25 pt) or risky; budget $172/500.
+
+## LEAD DECISION 2026-12-06 07:10
+- Turing 336.70 passed us (338.43, rank 2). Narrow (12-14 bit) clause store studied by hw: literal words need 13-14 bits,
+  pointers 17; best case 2-word pointers -> -6..-11 BRAM (2-4 pt) but +10-20% CDCL cycles, C-model word accounting
+  change, 2-3 days, high risk. REJECTED. Side-memory and coarse-pointer variants are worse.
+- No further design work planned; 837098b stays the candidate for the final unless a cheap, safe gain appears.
