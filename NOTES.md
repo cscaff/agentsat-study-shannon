@@ -163,6 +163,11 @@ main hardware debugging tool.
   with the previous build whenever a change is meant to be behaviour-neutral.
 - Board link: "Board link failed (host 502)" killed 4 runs on 2026-12-05 evening, always during
   a long solve; rerun (shorter instance lists) worked.
+- SLS IN STORE (34795ae): header-decided mode (nvars<512, clauses<=2048, lits<=4096): CDCL with
+  STORE_WORDS 36864 (= cdcl -S 36864; compare.py picks it), SLS CLS/OCC/CST/CI/UL/UP in the top 4
+  2Kx18 pairs per bank via per-pair port overrides (store.py n_ovr); VAR/OVAR separate. 78 user
+  DP16KD (-14), LUT4 +143, FF -200. Fmax seeds 1-4: 67.3/64.8/64.1/68.9. SLS cycles unchanged.
+  Board: 0 wrong; alt-mode CDCL: 062 0.32 s, 083 0.13 s, e234 24 s, 009 solved 30.7 s.
 - Board: tools/board_run.py (BR_REPEAT=2 checks reproducibility; INFO column 8 = SLS answered).
   83e9934: 20/20 correct. 5db8dcc (SLS, 50 MHz): 20 instances x2, 0 wrong, repeats within 3 cycles
   (SoC counter stop delay), board cycles = Verilator cycles.
