@@ -120,14 +120,15 @@ class Core(Elaboratable):
         rE, wE, bankE = bank("store_even")
         rO, wO, bankO = bank("store_odd")
         hd_r, hd_w = mem("head", PB, NLIT)
-        vi_r, vi_w = mem("vinfo", 2 + VB, NVAR)    # {level, value, assigned}
+        # {assigned, value, level, phase}: the saved phase lives in vinfo (phase is only
+        # read for unassigned vars; assign writes phase = value, unassign keeps it)
+        vi_r, vi_w = mem("vinfo", 3 + VB, NVAR)
         # two extra copies of {value, assigned} for the 2-literal/cycle scan
         vb_r, vb_w = mem("valB", 2, NVAR)
         vc_r, vc_w = mem("valC", 2, NVAR)
         for w in (vb_w, vc_w):
             m.d.comb += [w.addr.eq(vi_w.addr), w.data.eq(vi_w.data[:2]), w.en.eq(vi_w.en)]
         sn_r, sn_w = mem("seen", 1, NVAR)
-        ph_r, ph_w = mem("phase", 1, NVAR)
         rs_r, rs_w = mem("reason", AB, NVAR)
         tr_r, tr_w = mem("trail", LB, NVAR)
         pv_r, pv_w = mem("vprev", VB, NVAR)
@@ -338,8 +339,11 @@ class Core(Elaboratable):
             m.d.comb += [hd_w.addr.eq(addr), hd_w.data.eq(data), hd_w.en.eq(1)]
 
         def assign(lit, reason, level):
+            lv_ = Signal(VB)
+            m.d.comb += lv_.eq(level)
             m.d.comb += [
-                vi_w.addr.eq(var(lit)), vi_w.data.eq(Cat(C(1, 1), ~lit[0], level)), vi_w.en.eq(1),
+                vi_w.addr.eq(var(lit)), vi_w.data.eq(Cat(C(1, 1), ~lit[0], lv_, ~lit[0])),
+                vi_w.en.eq(1),
                 rs_w.addr.eq(var(lit)), rs_w.data.eq(reason), rs_w.en.eq(1),
                 tr_w.addr.eq(trail_sz), tr_w.data.eq(lit), tr_w.en.eq(1),
             ]
@@ -496,7 +500,6 @@ class Core(Elaboratable):
                     m.d.comb += [
                         vi_w.addr.eq(v), vi_w.data.eq(0), vi_w.en.eq(1),
                         sn_w.addr.eq(v), sn_w.data.eq(0), sn_w.en.eq(1),
-                        ph_w.addr.eq(v), ph_w.data.eq(0), ph_w.en.eq(1),
                         pv_w.addr.eq(v), pv_w.data.eq(Mux(v == 0, 0, v - 1)), pv_w.en.eq(1),
                         nx_w.addr.eq(v), nx_w.data.eq(Mux(v < nv, v + 1, 0)), nx_w.en.eq(1),
                         sp_w.addr.eq(v), sp_w.data.eq(v), sp_w.en.eq(1),
@@ -1008,9 +1011,8 @@ class Core(Elaboratable):
                     with m.If(v_level <= target):
                         m.next = "BTDONE"
                     with m.Else():
-                        m.d.comb += [vi_w.addr.eq(var(w2lit)), vi_w.data.eq(0), vi_w.en.eq(1),
-                                     ph_w.addr.eq(var(w2lit)), ph_w.data.eq(v_value),
-                                     ph_w.en.eq(1)]
+                        m.d.comb += [vi_w.addr.eq(var(w2lit)), vi_w.en.eq(1),
+                                     vi_w.data.eq(Cat(C(0, 2 + VB), v_value))]
                         with m.If(sp_r.data > search_stamp):
                             m.d.sync += [search.eq(var(w2lit)), search_stamp.eq(sp_r.data)]
                         m.d.sync += trail_sz.eq(w2idx)
@@ -1135,8 +1137,7 @@ class Core(Elaboratable):
                     m.d.sync += result.eq(1)
                     m.next = "DONE"
                 with m.Else():
-                    m.d.comb += [vi_r.addr.eq(dv), pv_r.addr.eq(dv), sp_r.addr.eq(dv),
-                                 ph_r.addr.eq(dv)]
+                    m.d.comb += [vi_r.addr.eq(dv), pv_r.addr.eq(dv), sp_r.addr.eq(dv)]
                     m.next = "D1"
             with m.State("D1"):
                 with m.If(v_assigned):
@@ -1145,7 +1146,7 @@ class Core(Elaboratable):
                 with m.Else():
                     m.d.sync += [search.eq(dv), search_stamp.eq(sp_r.data),
                                  decisions.eq(decisions + 1), dl.eq(dl + 1)]
-                    assign(Cat(~ph_r.data, dv), 0, dl + 1)
+                    assign(Cat(~vd[2 + VB], dv), 0, dl + 1)
                     m.next = "PROP"
 
             # ======== results ========
