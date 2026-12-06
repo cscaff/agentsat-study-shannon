@@ -20,4 +20,4 @@ Format: time (UTC) | tag | commit | what changed | result
 
 2026-12-05 21:40 | submission-7 | c3d63b7 | f305283 + SLS multiplier without DSP (radix-16 shift-add, bit-exact, ~3% fewer SLS cycles) + restart/reduce counter trims; pytest 112, vsim 70/70 + 4 @40k conflicts; no board run (SLS self-verifies its model before answering) | entry 22: done, 18 solved (009 gained via the rlimit-overflow drift, 059 lost), 0 wrong, PAR-2 ~304.5 (own calc), not shown above entry 20 on the leaderboard. rlimit fix = 59f3b0a.
 
-2026-12-06 00:42 | submission-8 | 59f3b0a | c3d63b7 with rlimit/lsr back to 32 bits (fixes late-run drift); board: e234/049/009 cycle counts identical to f305283; no DSP | entry 24 pending
+2026-12-06 00:42 | submission-8 | 59f3b0a | c3d63b7 with rlimit/lsr back to 32 bits (fixes late-run drift); board: e234/049/009 cycle counts identical to f305283; no DSP | entry 24 pending | entry 24: done, score 350.634 (rank 3), 18 solved, PAR-2 304.02, share 0.1533, 0 wrong; 3 skipped (over declared capacity, as before).
