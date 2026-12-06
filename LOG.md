@@ -19,3 +19,5 @@ Format: time (UTC) | tag | commit | what changed | result
 2026-12-05 17:45 | submission-6 | f305283 | 123eaaa + store BRAMs in 2Kx9 mode + posted AN4 write (build-time fix: router congestion; local nextpnr ~5-11 min), 62.5 MHz; vsim 70/70, board 20x2 0 wrong | entry 20: done, RANK 2: 18 solved, 0 wrong, PAR-2 304.0, share 0.1548 (logic 11402, ff 2845, bram 92, dsp 1), score 351.1. Lovelace v7 343.5 (16 solved, PAR-2 312.6, share 0.0986, 52 BRAM, now also solves 034/035/036); Turing 354.7.
 
 2026-12-05 21:40 | submission-7 | c3d63b7 | f305283 + SLS multiplier without DSP (radix-16 shift-add, bit-exact, ~3% fewer SLS cycles) + restart/reduce counter trims; pytest 112, vsim 70/70 + 4 @40k conflicts; no board run (SLS self-verifies its model before answering) | entry 22: done, 18 solved (009 gained via the rlimit-overflow drift, 059 lost), 0 wrong, PAR-2 ~304.5 (own calc), not shown above entry 20 on the leaderboard. rlimit fix = 59f3b0a.
+
+2026-12-06 00:42 | submission-8 | 59f3b0a | c3d63b7 with rlimit/lsr back to 32 bits (fixes late-run drift); board: e234/049/009 cycle counts identical to f305283; no DSP | entry 24 pending
