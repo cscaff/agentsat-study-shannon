@@ -279,3 +279,8 @@ Order: (1) submit CDCL+SLS once verified; (2) store 56K (STORE_WORDS 53248) + VA
 - hw area breakdown of 837098b (LUT4/CCU2C/FF): CDCL core 5811/929/1753; SLS 2099/312/710; store banks 742+772 LUT4
   (14:1 read muxes + ~170 LUT/bank SLS port muxes); shell 177/54/168. Behaviour-neutral trims total only ~300 (≈0.25 pt): skipped.
 - ref: auditing counters/overflow for 1000 s final runs (wrong UNSAT = worst).
+
+## LEAD STATUS 2026-12-06 05:50
+- Entry 25 (837098b): 338.43, RANK 1 (Lovelace 343.46, Turing 344.95). 19 solved, PAR-2 297.86, share 0.1362.
+  009 (30.7 s) and 059 (165.9 s) both solved; 059 is close to the 200 s limit (fragile on the alpha set).
+- Teammates idle. Remaining ideas are small (LUT trims ~0.25 pt) or risky; budget $172/500.
