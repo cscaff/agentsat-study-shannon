@@ -252,3 +252,9 @@ Order: (1) submit CDCL+SLS once verified; (2) store 56K (STORE_WORDS 53248) + VA
   83e9934 added 3.4K LUT for ~0 PAR-2 gain - not submitted). Order: SLS hybrid (docs/sls.md) ->
   store 49152 words + pack per-var arrays (keep max_vars 4095) -> trim LUT/FF.
 - Teammates tend to go idle waiting on background jobs: nudge them if budget stalls.
+
+## LEAD STATUS 2026-12-06 03:40
+- Entry 24 (59f3b0a): 350.634, rank 3 (Lovelace 343.459, Turing 344.95). submission-9 = 837098b (-15 BRAM vs 59f3b0a), est. ~345.2.
+- hw area breakdown of 837098b (LUT4/CCU2C/FF): CDCL core 5811/929/1753; SLS 2099/312/710; store banks 742+772 LUT4
+  (14:1 read muxes + ~170 LUT/bank SLS port muxes); shell 177/54/168. Behaviour-neutral trims total only ~300 (≈0.25 pt): skipped.
+- ref: auditing counters/overflow for 1000 s final runs (wrong UNSAT = worst).
