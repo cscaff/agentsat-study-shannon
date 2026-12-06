@@ -244,6 +244,16 @@ No wrap can produce a wrong answer: UNSAT only from a dl-0 conflict/load; store-
 C model: 32-bit VMTF stamp -> UNKNOWN (info 3) at 2^32 bumps; ~1-2e9 at 1000 s, so C-model 1000 s
 runs are OK but with only ~2-3x margin (hw renumbers, unaffected).
 
+## 1000 s projection of 837098b modes (ref, 2026-12-06)
+C model, hw modes (G1, -N 2047, -S 36864 + SLS if sls.py fits else -S 53248), all 70, cap 1.2e11
+cycles; CDCL time x0.55 = board (calibrated: reproduces entry 25 exactly, 19 / 297.9), SLS as is.
+- 200 s: 19/70, PAR-2 297.9. 1000 s: 21/70, PAR-2 1426. Only MRB0-151 (SAT, ~548 s) and
+  MRB1-5457c (SAT, ~846 s) solve between 200 and 1000 s.
+- Knobs on 28 candidate instances at 1000 s: Luby instead of G1 16 vs 16 solved (009/049/061/e234
+  2-13x slower) -> keep G1; store 61440 (45056 with SLS) 15 vs 16 (lottery: 059 faster, 009 lost)
+  -> no gain; max_vars 4092 admits 129/171 but neither solves in 1000 s -> no gain.
+- Conclusion: no cheap verified knob changes the 1000 s count; the long budget adds ~3% solved.
+
 ## Team (session started 2026-12-05 03:30)
 - lead (me): coordination, submissions, LOG.md, NOTES.md.
 - `ref`: chip_share formula from site data; store size / max_vars / v2 CDCL (-M,-G) vs score sweep (C model).
