@@ -289,4 +289,6 @@ Order: (1) submit CDCL+SLS once verified; (2) store 56K (STORE_WORDS 53248) + VA
 - Turing 336.70 passed us (338.43, rank 2). Narrow (12-14 bit) clause store studied by hw: literal words need 13-14 bits,
   pointers 17; best case 2-word pointers -> -6..-11 BRAM (2-4 pt) but +10-20% CDCL cycles, C-model word accounting
   change, 2-3 days, high risk. REJECTED. Side-memory and coarse-pointer variants are worse.
+- ref (C model): minimum L+5 12-bit store keeping all 19 alpha solves = 72K words = 54 BRAM vs 56 (-2 BRAM, ~-0.7 pt);
+  split literal + header/pointer memories need 60 BRAM (worse). Confirms rejection.
 - No further design work planned; 837098b stays the candidate for the final unless a cheap, safe gain appears.
