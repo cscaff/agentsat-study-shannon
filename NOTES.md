@@ -223,6 +223,27 @@ random 3-SAT; learned DB never needs >36K). e234 44-81 s vs 153-259 s at 53248 (
   (units/learned buffer) must sit below the SLS region.
 - 48K store + trick: worse — non-SLS MRB0-196 no longer fits (+6.6 score) vs -8 BRAM (-2.9).
 
+## Long-run (1000 s) counter audit of 837098b (ref, 2026-12-06)
+C model, G1 -S 53248 -N 2047, 6.25e10 cycles (1000 s @62.5 MHz), worst of MRB0-001/101/148/186:
+conflicts 42.4M, decisions 114M, props 1.52e9, reduces (all, mostly emergency) 84.5K, learned lits 6e8.
+| signal (bits) | max at 1000 s | verdict |
+|---|---|---|
+| rlimit (32) = 2000+300*reduces | 2.5e7 (bound: 1 reduce >= ~5e4 cycles -> <=1.25e6 reduces -> 3.8e8) | safe |
+| lsr (32), nl/nlk/li (16, <= store/5 = 10.6K) | bounded by rlimit / store | safe |
+| ema_fast/slow (20) | <= 15<<16 by induction; compare 23 bits | safe, == C |
+| since (sat. 50), conf_cnt (sticky 4097) | saturate by design | safe |
+| lvn (sat. 14) -> lbd = min(LBD,15) | exact | safe |
+| ctr/stamp (16) | order-preserving renumber at 65535 (every ~65K bumps, exercised in short sims) | safe |
+| dl, trail_sz, qhead, pathc (VB..VB+2) | <= nvars <= 2047 | safe |
+| conflicts/decisions/props (32) | 4.2e7 / 1.1e8 / 1.5e9 (props 2.8x margin) | debug only, not in register map |
+| reduces (16) | 84.5K -> WRAPS | debug only (simhelp/tests); harmless |
+| SLS flips (32), rng (xorshift32) | ~1.2e9 flips; 2 rng/flip < period 2^32-1 | debug / harmless; SLS SAT is verified before reporting |
+| SLS wsum/r (24), acc (56), brk (9, occ<=255), NT (8) | instance-bounded, not time | safe |
+| design.py | no time counters (solve-cycle counter is the SoC's, words 10/11) | safe |
+No wrap can produce a wrong answer: UNSAT only from a dl-0 conflict/load; store-full -> UNKNOWN.
+C model: 32-bit VMTF stamp -> UNKNOWN (info 3) at 2^32 bumps; ~1-2e9 at 1000 s, so C-model 1000 s
+runs are OK but with only ~2-3x margin (hw renumbers, unaffected).
+
 ## Team (session started 2026-12-05 03:30)
 - lead (me): coordination, submissions, LOG.md, NOTES.md.
 - `ref`: chip_share formula from site data; store size / max_vars / v2 CDCL (-M,-G) vs score sweep (C model).
