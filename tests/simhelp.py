@@ -43,6 +43,9 @@ def run_solver(nvars, clauses, params={}, max_cycles=2_000_000, abort_first=Fals
         out["props"] = ctx.get(dut.core.props)
         out["reduces"] = ctx.get(dut.core.reduces)
         out["sls_won"] = ctx.get(dut.sls_won)
+        out["xg_res"] = ctx.get(dut.core.xg_res)
+        out["xg_rows"] = ctx.get(dut.core.xg_rows)
+        out["xg_cycles"] = ctx.get(dut.core.xg_cycles)
         out["flips"] = ctx.get(dut.sls.flips) if dut.sls is not None else 0
         model = []
         if out["result"] == 1:

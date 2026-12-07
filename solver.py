@@ -11,7 +11,7 @@ clearing because START initialises all per-variable state and the load
 rewrites the clause store.
 """
 
-from amaranth import Cat, C, Const, Elaboratable, Module, Mux, Signal, signed
+from amaranth import Array, Cat, C, Const, Elaboratable, Module, Mux, Signal, signed
 from amaranth.hdl import ResetInserter
 from amaranth.lib.memory import Memory
 
@@ -44,7 +44,9 @@ def var(lit):
 class Core(Elaboratable):
     def __init__(self, depth=DEPTH, limit=DEPTH - 4096, load_slack=1024, luby_shift=8,
                  reduce_first=2000, reduce_inc=300, stamp_bits=16, prim=True, ema=True,
-                 ema_min_since=50, ema_min_conflicts=4096, alt_depth=None, alt_limit=None):
+                 ema_min_since=50, ema_min_conflicts=4096, alt_depth=None, alt_limit=None,
+                 xg=True, xg_cap=1 << 27):
+        # xg: XOR detection + GF(2) elimination pre-phase (docs/xor.md); UNSAT or continue.
         # alt_depth/alt_limit: second store geometry used while `alt` is high (SLS-in-store
         # mode: the SLS owns the store words [alt_depth, depth), docs/sls.md)
         # ema: EMA restarts (algorithm.md G1, C model -G 1) instead of Luby; the two
@@ -61,6 +63,11 @@ class Core(Elaboratable):
         self.ema_min_since = ema_min_since
         self.ema_min_conflicts = ema_min_conflicts
         self.alt_depth, self.alt_limit = alt_depth, alt_limit
+        self.xg, self.xg_cap = xg, xg_cap
+        # XG debug: 0 not run, 1 disabled (no room), 2 continue, 3 UNSAT, 4 cycle cap
+        self.xg_res = Signal(3)
+        self.xg_cycles = Signal(32)
+        self.xg_rows = Signal(16)
         self.alt = Signal()     # input, stable from before the load until abort
         n_ovr = 0 if alt_depth is None else (depth - alt_depth) // 2 // 2048
         assert alt_depth is None or (depth - alt_depth) % 4096 == 0 and \
@@ -395,6 +402,44 @@ class Core(Elaboratable):
         with m.If(lw_pend):
             st_write(lw_addr, lw_data)
 
+        if self.xg:
+            XK = 7
+            xc = Signal(18); xlen = Signal(VB + 1); xq = Signal(VB + 1)
+            ncand = Signal(16); emask = Signal(16); e17 = Signal(21)
+            xW = Signal(8); xS = Signal(21); mcnt = Signal(8)
+            xF = Signal(18); xWR = Signal(18); alloc = Signal(18); xa = Signal(18)
+            xu = Signal(18)
+            sv = [Signal(VB, name=f"xsv{q_}") for q_ in range(XK)]
+            sn = [Signal(name=f"xsn{q_}") for q_ in range(XK)]
+            sc = Signal(4)
+            hid = Signal(16); ea = Signal(18); xj = Signal(4)
+            xh = Signal(VB); rw = Signal(8); pa = Signal(18); xt = Signal(16)
+            found = Signal(); newh = Signal(VB); x0 = Signal(16); retu = Signal()
+            xcyc = Signal(28); xact = Signal()
+            hw = xh[4:]
+            uteff = Signal(18)
+            m.d.comb += uteff.eq(Mux(ut > D - 1, D - 1, ut))
+            with m.If(xact):
+                m.d.sync += xcyc.eq(xcyc + 1)
+            xcap = xcyc >= self.xg_cap
+            m.d.comb += [self.xg_cycles.eq(xcyc)]
+
+            # parity / pattern of the sorted clause (k = sc)
+            kk = sc
+            par = Signal()
+            m.d.comb += par.eq(Cat(*[sn[q_] & (q_ < kk) for q_ in range(XK)]).xor())
+            xidx = Signal(6)
+            m.d.comb += xidx.eq(Cat(*[sn[q_] & (q_ + 1 < kk) for q_ in range(6)]))
+            rhs = ~par
+            # hash of the sorted var tuple
+            acc = C(0, 16)
+            for q_ in range(XK):
+                acc = Cat(acc[11:], acc[:11]) ^ Mux(q_ < kk, sv[q_], 0)
+            hsh = Signal(16)
+            m.d.comb += hsh.eq(acc ^ kk)
+            topv = Signal(VB)
+            m.d.comb += topv.eq(Array(sv)[kk - 1])
+
         # ---------------- FSM ----------------
         with m.FSM(init="LD_IDLE") as fsm:
             self.fsm = fsm
@@ -453,7 +498,7 @@ class Core(Elaboratable):
                         m.d.sync += result.eq(2)
                         m.next = "DONE"
                     with m.Else():
-                        m.next = "INIT"
+                        m.next = "XG0" if self.xg else "INIT"
 
             with m.State("LD_SCAN"):
                 m.d.comb += self.idle.eq(1)
@@ -493,6 +538,282 @@ class Core(Elaboratable):
                 m.next = "LD_IDLE"
 
             # ======== init per-variable state ========
+            # ======== XG: XOR detection + GF(2) elimination pre-phase (docs/xor.md) ========
+            # Scratch = store words [top, ut]: hash table (17 words/entry, E entries), pivot
+            # flags F[h] (= pivot row address, 0 = none), work row WR, pivot rows (W words,
+            # 16 bits/word, bit 0 = rhs, bit v = var v). Only UNSAT or continue; CDCL state
+            # (registers, per-var memories, clause words) is not touched.
+            if self.xg:
+                def insert(v, n):
+                    # sorted insert of (v, n) into sv/sn (k = sc entries, vars distinct)
+                    lt = [(sc > q_) & (sv[q_] < v) for q_ in range(XK)]
+                    for q_ in range(XK):
+                        keep = lt[q_]
+                        put = C(1, 1) if q_ == 0 else lt[q_ - 1]
+                        with m.If(~keep):
+                            with m.If(put):
+                                m.d.sync += [sv[q_].eq(v), sn[q_].eq(n)]
+                            with m.Else():
+                                m.d.sync += [sv[q_].eq(sv[q_ - 1]), sn[q_].eq(sn[q_ - 1])]
+                    m.d.sync += sc.eq(sc + 1)
+
+                def xgo(nxt):
+                    with m.If(xcap):
+                        m.next = "XGIVE"
+                    with m.Else():
+                        m.next = nxt
+
+                def next_clause():
+                    m.d.sync += xc.eq(xc + 3 + xlen)
+                    m.next = "XD0"
+
+                with m.State("XG0"):
+                    m.d.sync += [xc.eq(0), ncand.eq(0), xcyc.eq(0), xact.eq(1),
+                                 self.xg_rows.eq(0)]
+                    m.next = "XC0"
+                # ---- count candidate clauses (2 <= len <= 7) ----
+                with m.State("XC0"):
+                    with m.If(xc >= top):
+                        m.next = "XE0"
+                    with m.Else():
+                        m.d.comb += st_r.addr.eq(xc)
+                        m.next = "XC1"
+                with m.State("XC1"):
+                    ln_ = sd[:VB]
+                    with m.If((ln_ >= 2) & (ln_ <= XK)):
+                        m.d.sync += ncand.eq(ncand + 1)
+                    m.d.sync += xc.eq(xc + 3 + ln_)
+                    xgo("XC0")
+                # ---- sizes and fit test ----
+                with m.State("XE0"):
+                    eb = Signal(5)
+                    for q_ in range(16):
+                        with m.If(ncand[q_]):
+                            m.d.comb += eb.eq(q_ + 1)
+                    ee = C(1, 17) << eb
+                    m.d.sync += [emask.eq(ee - 1), e17.eq((ee << 4) + ee),
+                                 xW.eq((nv + 16) >> 4), xS.eq(0), mcnt.eq(0)]
+                    m.next = "XE1"
+                with m.State("XE1"):
+                    # xS = (nv + 2) * W by repeated addition (W <= 128)
+                    with m.If(mcnt == xW):
+                        m.next = "XE2"
+                    with m.Else():
+                        m.d.sync += [xS.eq(xS + nv + 2), mcnt.eq(mcnt + 1)]
+                with m.State("XE2"):
+                    need = e17 + xS + nv + 1
+                    avail = uteff + 1 - top
+                    with m.If((nv == 0) | (need > avail)):
+                        m.d.sync += [self.xg_res.eq(1), xact.eq(0)]
+                        m.next = "INIT"
+                    with m.Else():
+                        m.d.sync += [xF.eq(top + e17), xWR.eq(top + e17 + nv + 1),
+                                     alloc.eq(top + e17 + nv + 1 + xW), xa.eq(top)]
+                        m.next = "XZ"
+                with m.State("XZ"):
+                    st_write(xa, 0)
+                    m.d.sync += xa.eq(xa + 1)
+                    with m.If(xa + 1 == xWR):
+                        m.d.sync += xu.eq(D - 1)
+                        xgo("XU0")
+                    with m.Else():
+                        xgo("XZ")
+                # ---- unit clauses -> rows ----
+                with m.State("XU0"):
+                    with m.If(xu <= uteff):
+                        m.d.sync += xc.eq(0)
+                        xgo("XD0")
+                    with m.Else():
+                        m.d.comb += st_r.addr.eq(xu)
+                        m.next = "XU1"
+                with m.State("XU1"):
+                    m.d.sync += [sv[0].eq(var(sd)), sn[0].eq(sd[0]), sc.eq(1),
+                                 xu.eq(xu - 1), retu.eq(1)]
+                    m.next = "ROW0"
+                # ---- detection pass over the stored clauses ----
+                with m.State("XD0"):
+                    with m.If(xc >= top):
+                        m.d.sync += [self.xg_res.eq(2), xact.eq(0)]
+                        m.next = "INIT"
+                    with m.Else():
+                        m.d.comb += st_r.addr.eq(xc)
+                        xgo("XD1")
+                with m.State("XD1"):
+                    ln_ = sd[:VB]
+                    m.d.sync += [xlen.eq(ln_), xq.eq(0), sc.eq(0)]
+                    with m.If((ln_ >= 2) & (ln_ <= XK)):
+                        m.next = "LR0"
+                    with m.Else():
+                        m.d.sync += xc.eq(xc + 3 + ln_)
+                        m.next = "XD0"
+                with m.State("LR0"):
+                    m.d.comb += st_r.addr.eq(Mux(xq == 0, xc + 2, Mux(xq == 1, xc + 4, xc + 3 + xq)))
+                    m.next = "LR1"
+                with m.State("LR1"):
+                    insert(var(sd), sd[0])
+                    m.d.sync += xq.eq(xq + 1)
+                    with m.If(xq + 1 == xlen):
+                        m.next = "HS0"
+                    with m.Else():
+                        m.next = "LR0"
+                with m.State("HS0"):
+                    hm = Signal(16)
+                    m.d.comb += hm.eq(hsh & emask)
+                    m.d.sync += [hid.eq(hm), ea.eq(top + (hm << 4) + hm)]
+                    m.next = "HP0"
+
+                def next_entry():
+                    with m.If(hid == emask):
+                        m.d.sync += [hid.eq(0), ea.eq(top)]
+                    with m.Else():
+                        m.d.sync += [hid.eq(hid + 1), ea.eq(ea + 17)]
+                    xgo("HP0")
+
+                with m.State("HP0"):
+                    m.d.comb += st_r.addr.eq(ea)
+                    m.next = "HP1"
+                with m.State("HP1"):
+                    w0 = Cat(sv[0], kk[:3])
+                    with m.If(sd[VB:VB + 3] == 0):
+                        m.d.sync += xj.eq(0)
+                        m.next = "HI0"
+                    with m.Elif(sd[:VB + 3] == w0):
+                        m.d.sync += xj.eq(1)
+                        m.next = "HC0"
+                    with m.Else():
+                        next_entry()
+                with m.State("HC0"):
+                    with m.If(xj == kk):
+                        m.next = "MK0"
+                    with m.Else():
+                        m.d.comb += st_r.addr.eq(ea + xj)
+                        m.next = "HC1"
+                with m.State("HC1"):
+                    with m.If(sd[:VB] == Array(sv)[xj]):
+                        m.d.sync += xj.eq(xj + 1)
+                        m.next = "HC0"
+                    with m.Else():
+                        next_entry()
+                with m.State("HI0"):
+                    st_write(ea + xj, Mux(xj == 0, Cat(sv[0], kk[:3]), Array(sv)[xj]))
+                    m.d.sync += xj.eq(xj + 1)
+                    with m.If(xj + 1 == kk):
+                        m.next = "MK0"
+                with m.State("MK0"):
+                    m.d.comb += st_r.addr.eq(ea + 7 + Cat(xidx[4:6], par))
+                    m.next = "MK1"
+                with m.State("MK1"):
+                    bit = Signal(16)
+                    m.d.comb += bit.eq(C(1, 16) << xidx[:4])
+                    with m.If((sd[:16] & bit) != 0):
+                        next_clause()
+                    with m.Else():
+                        st_write(ea + 7 + Cat(xidx[4:6], par), sd[:16] | bit)
+                        m.next = "CT0"
+                with m.State("CT0"):
+                    m.d.comb += st_r.addr.eq(ea + 15 + par)
+                    m.next = "CT1"
+                with m.State("CT1"):
+                    cnt1 = Signal(8)
+                    m.d.comb += cnt1.eq(sd[:8] + 1)
+                    st_write(ea + 15 + par, cnt1)
+                    with m.If(cnt1 == (C(1, 8) << (kk - 1)[:3])):
+                        m.d.sync += retu.eq(0)
+                        m.next = "ROW0"
+                    with m.Else():
+                        next_clause()
+                # ---- one row: build in WR, then reduce against the pivots ----
+                with m.State("ROW0"):
+                    m.d.sync += [xh.eq(topv), rw.eq(0), self.xg_rows.eq(self.xg_rows + 1)]
+                    m.next = "RC0"
+                with m.State("RC0"):
+                    st_write(xWR + rw, 0)
+                    m.d.sync += rw.eq(rw + 1)
+                    with m.If(rw == hw):
+                        m.d.sync += xj.eq(0)
+                        m.next = "RS0"
+                    with m.Else():
+                        xgo("RC0")
+                with m.State("RS0"):
+                    with m.If(xj == kk):
+                        m.d.comb += st_r.addr.eq(xWR)
+                        m.next = "RR1"
+                    with m.Else():
+                        m.d.comb += st_r.addr.eq(xWR + Array(sv)[xj][4:])
+                        m.next = "RS1"
+                with m.State("RS1"):
+                    vj = Array(sv)[xj]
+                    st_write(xWR + vj[4:], sd[:16] | (C(1, 16) << vj[:4]))
+                    m.d.sync += xj.eq(xj + 1)
+                    m.next = "RS0"
+                with m.State("RR1"):
+                    st_write(xWR, sd[:16] | rhs)
+                    m.next = "RED0"
+                with m.State("RED0"):
+                    m.d.comb += st_r.addr.eq(xF + xh)
+                    xgo("RED1")
+                with m.State("RED1"):
+                    with m.If(sd[:16] == 0):
+                        m.d.sync += rw.eq(0)
+                        m.next = "CP0"
+                    with m.Else():
+                        m.d.sync += [pa.eq(sd[:16]), rw.eq(hw), found.eq(0), newh.eq(0)]
+                        m.next = "X0"
+                with m.State("CP0"):
+                    m.d.comb += st_r.addr.eq(xWR + rw)
+                    m.next = "CP1"
+                with m.State("CP1"):
+                    st_write(alloc + rw, sd[:16])
+                    m.d.sync += rw.eq(rw + 1)
+                    with m.If(rw == hw):
+                        m.next = "CPF"
+                    with m.Else():
+                        m.next = "CP0"
+                with m.State("CPF"):
+                    st_write(xF + xh, alloc)
+                    m.d.sync += alloc.eq(alloc + xW)
+                    m.next = "ROWDONE"
+                with m.State("X0"):
+                    m.d.comb += st_r.addr.eq(xWR + rw)
+                    xgo("X1")
+                with m.State("X1"):
+                    m.d.sync += xt.eq(sd[:16])
+                    m.d.comb += st_r.addr.eq(pa + rw)
+                    m.next = "X2"
+                with m.State("X2"):
+                    xx = Signal(16)
+                    m.d.comb += xx.eq(xt ^ sd[:16])
+                    st_write(xWR + rw, xx)
+                    msb = Signal(4)
+                    for q_ in range(16):
+                        with m.If(xx[q_]):
+                            m.d.comb += msb.eq(q_)
+                    with m.If(~found & (xx != 0)):
+                        m.d.sync += [found.eq(1), newh.eq(Cat(msb, rw)[:VB])]
+                    with m.If(rw == 0):
+                        m.d.sync += x0.eq(xx)
+                        m.next = "XF"
+                    with m.Else():
+                        m.d.sync += rw.eq(rw - 1)
+                        m.next = "X0"
+                with m.State("XF"):
+                    with m.If(found & (newh != 0)):
+                        m.d.sync += xh.eq(newh)
+                        m.next = "RED0"
+                    with m.Elif(x0[0]):
+                        m.d.sync += [result.eq(2), self.xg_res.eq(3), xact.eq(0)]
+                        m.next = "DONE"
+                    with m.Else():
+                        m.next = "ROWDONE"
+                with m.State("ROWDONE"):
+                    with m.If(retu):
+                        xgo("XU0")
+                    with m.Else():
+                        next_clause()
+                with m.State("XGIVE"):
+                    m.d.sync += [self.xg_res.eq(4), xact.eq(0)]
+                    m.next = "INIT"
+
             with m.State("INIT"):
                 v = i[1:VB + 1]
                 hd_write(i, NULL)
