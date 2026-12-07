@@ -1,0 +1,82 @@
+"""AMO pre-phase golden model (docs/amo.md): pigeonhole counting over the clause store.
+UNSAT-only. amo(nvars, stored, units, D) -> AMOResult(enabled, q, classes, unsat, stop)
+
+stored: clauses in store order after load prep (len >= 2, lit = var<<1 | neg), as
+xgmodel.load_clauses returns. D: physical store depth (xgmodel.store_depth).
+"""
+from dataclasses import dataclass
+
+QMAX = 64
+
+
+@dataclass
+class AMOResult:
+    enabled: bool = False
+    q: int = 0            # |Q|
+    classes: int = 0      # AMO classes opened (at the end or when stopped)
+    unsat: bool = False
+    stop: str = ""        # "", "disabled", "small" (|Q| < 2), "cover" (classes reached |Q|)
+
+
+def amo_need(nvars, top):
+    Wn = (nvars + 16) >> 4
+    return (nvars + 1) * Wn + (nvars + 1) + QMAX + QMAX * Wn
+
+
+def amo(nvars, stored, units, D):
+    R = AMOResult()
+    top = sum(len(c) + 3 for c in stored)
+    ut = D - 1 - len(units)
+    if nvars < 1 or amo_need(nvars, top) > ut + 1 - top:
+        R.stop = "disabled"
+        return R
+    R.enabled = True
+    # B: adjacency of all-negative binary clauses
+    adj = [set() for _ in range(nvars + 1)]
+    for c in stored:
+        if len(c) == 2 and (c[0] & 1) and (c[1] & 1):
+            a, b = c[0] >> 1, c[1] >> 1
+            adj[a].add(b)
+            adj[b].add(a)
+    # C: greedy Q in store order
+    gid = [0] * (nvars + 1)
+    Q = []
+    for c in stored:
+        if len(c) < 3 or any(l & 1 for l in c):
+            continue
+        if len(Q) >= QMAX:
+            break
+        vs = [l >> 1 for l in c]
+        if any(gid[v] for v in vs):
+            continue
+        hit = 0
+        for v in vs:
+            for b in adj[v]:
+                if gid[b]:
+                    hit |= 1 << (gid[b] - 1)
+        if hit != (1 << len(Q)) - 1:
+            continue
+        Q.append(vs)
+        for v in vs:
+            gid[v] = len(Q)
+    R.q = len(Q)
+    if len(Q) < 2:
+        R.stop = "small"
+        return R
+    # D: greedy clique cover of vars(Q), clause order then literal order
+    classes = []
+    for vs in Q:
+        for v in vs:
+            for cl in classes:
+                if cl <= adj[v]:
+                    cl.add(v)
+                    break
+            else:
+                if len(classes) + 1 >= len(Q):
+                    R.classes = len(classes) + 1
+                    R.stop = "cover"
+                    return R
+                classes.append({v})
+    R.classes = len(classes)
+    R.unsat = len(Q) > len(classes)
+    return R
