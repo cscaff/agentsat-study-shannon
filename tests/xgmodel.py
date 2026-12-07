@@ -15,7 +15,7 @@ DEFAULTS = dict(
     tfill=None,        # max entries inserted before "table full" (None -> tsize - 1)
     maxprobe=None,     # max probes per lookup before "table full" (None -> unlimited)
     maxpiv=None,       # max stored pivot rows (row memory) (None -> unlimited)
-    cyc_cap=None,      # cycle cap (None -> unlimited)
+    cyc_cap=None,      # cycle cap, checked before each clause (None -> unlimited)
     wbits=18,          # Gauss row word width
     use_units=False,   # feed unit clauses (k=1) to detection
 )
@@ -76,10 +76,7 @@ def xg(nvars, clauses, units=(), **params):
     stop = None
 
     def cyc(n):
-        nonlocal stop
         R.cycles += n
-        if P['cyc_cap'] is not None and R.cycles > P['cyc_cap'] and stop is None:
-            stop = "cycles"
 
     def gauss(row):
         """Reduce `row`; store as pivot or detect 0 = 1. Returns True on UNSAT."""
@@ -102,8 +99,11 @@ def xg(nvars, clauses, units=(), **params):
     feed = list(clauses)
     if P['use_units']:
         feed = feed + [[u] for u in units]
-    for lits in feed:
+    for lits in feed:            # caps are checked only here (table/rows stop at once)
         if stop:
+            break
+        if P['cyc_cap'] is not None and R.cycles >= P['cyc_cap']:
+            stop = "cycles"
             break
         cyc(1)
         k = len(lits)

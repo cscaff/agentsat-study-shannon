@@ -16,7 +16,7 @@
 typedef uint32_t u32; typedef uint64_t u64;
 
 static int TARGET = 0, MODES = 0, SHUFFLE = 0, STABLE_UNIT = 1024, MODE_FIRST = 4096;
-static u64 s_tgtcopy;
+static u64 s_tgtcopy, s_xgcyc;
 static unsigned char *tgt;
 static int LUBY_UNIT = 256, REDUCE_FIRST = 2000, REDUCE_INC = 300, POLICY = 2, MINIMIZE = 0, EMA = 0, TIER2 = 6;
 static int last_lbd; static u64 ema_fast, ema_slow;
@@ -257,7 +257,7 @@ static u64 cost(void) {
          + 1 * s_pickwalk + 3 * s_dec
          + 3 * s_conf + 2 * s_learnlits /* learned clause: store write + watch push + LBD */
          + 2 * s_reduce_words + s_reduce_lits + 0 /* copy + sat check */
-         + 6 * s_reduces * (u64)nvars + s_sls_cyc;  /* head clears + rebuild (approx) */
+         + 6 * s_reduces * (u64)nvars + s_sls_cyc + s_xgcyc;  /* head clears + rebuild (approx) */
 }
 
 /* ---- input ---- */
@@ -330,6 +330,81 @@ static int sls_run(void) {
 
 static const char *res_name[] = {"UNKNOWN", "SAT", "UNSAT", "REJECTED"};
 
+
+/* ---- XG: XOR detection + incremental GF(2) Gauss pre-phase (docs/xor.md, golden model
+ * tests/xgmodel.py; must match it exactly incl. cycles). UNSAT-only; caps only lose answers. */
+static int XG = 0, XG_TSIZE = 4096, XG_TFILL = -1, XG_MAXPROBE = 0, XG_MAXPIV = 0, XG_UNITS = 0,
+           XG_KMAX = 7, XG_WBITS = 18;
+static long long XG_CAP = 0;
+static u64 s_xgrows, s_xgpiv, s_xgent, s_xgprobes; static int s_xgstop;
+static int xg_run(int nunits_, const int *units_) {
+    int T = XG_TSIZE, tfill = XG_TFILL >= 0 ? XG_TFILL : T - 1;
+    int W = (nvars + 1 + XG_WBITS - 1) / XG_WBITS, nw = (nvars + 1 + 63) / 64;
+    int *tk = calloc(T, sizeof(int)); int *tv = malloc((size_t)T * 7 * sizeof(int));
+    u64 *tm = calloc((size_t)T * 2, sizeof(u64)); int *tc = calloc((size_t)T * 2, sizeof(int));
+    unsigned char *td = calloc((size_t)T * 2, 1);
+    int *pv = malloc((nvars + 1) * sizeof(int)); for (int v = 0; v <= nvars; v++) pv[v] = -1;
+    int npiv = 0, cap = nvars + 1; u64 *pool = malloc((size_t)cap * nw * sizeof(u64));
+    u64 *row = malloc(nw * sizeof(u64));
+    int nent = 0, stop = 0, unsat = 0;          /* stop: 1 table, 2 rows, 3 cycles */
+    u64 cyc = 0;
+    u32 c = 0; int ui = 0;
+    for (;;) {
+        int L, lits[64];
+        if (c < top) { L = LEN(c); if (L <= 64) for (int k = 0; k < L; k++) lits[k] = LIT(c, k); c += L + 3; }
+        else if (XG_UNITS && ui < nunits_) { L = 1; lits[0] = units_[ui++]; }
+        else break;
+        if (stop) break;
+        if (XG_CAP && cyc >= (u64)XG_CAP) { stop = 3; break; }
+        cyc += 1;
+        if (L > XG_KMAX) continue;
+        cyc += L;
+        /* sort by var (insertion sort) */
+        for (int i = 1; i < L; i++) { int x = lits[i], j = i; while (j > 0 && (lits[j-1] >> 1) > (x >> 1)) { lits[j] = lits[j-1]; j--; } lits[j] = x; }
+        int dup = 0; for (int i = 1; i < L; i++) if ((lits[i] >> 1) == (lits[i-1] >> 1)) dup = 1;
+        if (dup) continue;
+        u32 sg = 0; for (int i = 0; i < L; i++) sg |= (u32)(lits[i] & 1) << i;
+        int p = __builtin_popcount(sg) & 1; int idx = sg & ((1u << (L - 1)) - 1);
+        u32 h = L; for (int i = 0; i < L; i++) h = ((h << 5) ^ (h >> 9) ^ (u32)(lits[i] >> 1)) & 0x3FFF;
+        h &= T - 1;
+        int probes = 0, e = -1;
+        for (;;) {
+            probes++; s_xgprobes++; cyc += 1;
+            if (!tk[h]) {
+                if (nent >= tfill) { stop = 1; break; }
+                tk[h] = L; for (int i = 0; i < L; i++) tv[h * 7 + i] = lits[i] >> 1; nent++; e = h; break;
+            }
+            if (tk[h] == L) { int same = 1; for (int i = 0; i < L; i++) if (tv[h * 7 + i] != (lits[i] >> 1)) same = 0; if (same) { e = h; break; } }
+            if (XG_MAXPROBE && probes >= XG_MAXPROBE) { stop = 1; break; }
+            h = (h + 1) & (T - 1);
+        }
+        if (stop) break;
+        if (!((tm[e * 2 + p] >> idx) & 1)) {
+            tm[e * 2 + p] |= 1ull << idx; tc[e * 2 + p]++;
+            if (tc[e * 2 + p] == (1 << (L - 1)) && !td[e * 2 + p]) {
+                td[e * 2 + p] = 1; s_xgrows++;
+                memset(row, 0, nw * sizeof(u64)); row[0] = p ^ 1;
+                for (int i = 0; i < L; i++) { int v = lits[i] >> 1; row[v >> 6] ^= 1ull << (v & 63); }
+                for (;;) {     /* Gauss */
+                    int hb = -1;
+                    for (int w = nw - 1; w >= 0 && hb < 0; w--) { u64 x = w ? row[w] : (row[0] & ~1ull); if (x) hb = w * 64 + 63 - __builtin_clzll(x); }
+                    if (hb < 0) { if (row[0] & 1) unsat = 1; break; }
+                    cyc += 1;
+                    if (pv[hb] >= 0) { u64 *q = pool + (size_t)pv[hb] * nw; for (int w = 0; w < nw; w++) row[w] ^= q[w]; cyc += hb / XG_WBITS + 1; }
+                    else {
+                        if (XG_MAXPIV && npiv >= XG_MAXPIV) { stop = 2; break; }
+                        pv[hb] = npiv; memcpy(pool + (size_t)npiv * nw, row, nw * sizeof(u64)); npiv++; cyc += W; break;
+                    }
+                }
+                if (unsat) break;
+            }
+        }
+    }
+    s_xgcyc = cyc; s_xgpiv = npiv; s_xgent = nent; s_xgstop = stop;
+    free(tk); free(tv); free(tm); free(tc); free(td); free(pv); free(pool); free(row);
+    return unsat;
+}
+
 int main(int argc, char **argv) {
     const char *fn = NULL;
     for (int i = 1; i < argc; i++) {
@@ -340,7 +415,7 @@ int main(int argc, char **argv) {
             case 'L': LUBY_UNIT = x; break; case 'R': REDUCE_FIRST = x; break;
             case 'I': REDUCE_INC = x; break; case 'S': STORE_WORDS = x; break;
             case 'V': RESERVE = x; break; case 'P': POLICY = x; break; case 'M': MINIMIZE = x; break;
-            case 'G': EMA = x; break; case 'F': SLS_FLIPS = x; break; case 'Z': SLS_NOSEED = x; break; case 'X': SLS_ONLY = x; break; case 'Y': SLS_DRY = x; break; case 'W': SLS_WORDS = x; break; case 'T': TIER2 = x; break; case 'N': MAX_VARS = x; break; case 'A': TARGET = x; break; case 'B': MODES = x; break; case 'Q': SHUFFLE = x; break; case 'U': STABLE_UNIT = x; break; case 'K': MODE_FIRST = x; break;
+            case 'G': EMA = x; break; case 'F': SLS_FLIPS = x; break; case 'Z': SLS_NOSEED = x; break; case 'X': SLS_ONLY = x; break; case 'Y': SLS_DRY = x; break; case 'W': SLS_WORDS = x; break; case 'T': TIER2 = x; break; case 'N': MAX_VARS = x; break; case 'J': XG = x; break; case 'H': XG_TSIZE = x; break; case 'e': XG_TFILL = x; break; case 'j': XG_MAXPROBE = x; break; case 'E': XG_MAXPIV = x; break; case 'D': XG_CAP = x; break; case 'u': XG_UNITS = x; break; case 'A': TARGET = x; break; case 'B': MODES = x; break; case 'Q': SHUFFLE = x; break; case 'U': STABLE_UNIT = x; break; case 'K': MODE_FIRST = x; break;
             default: fprintf(stderr, "bad option %s\n", argv[i - 1]); return 2;
             }
         } else if (!strcmp(argv[i], "-t")) trace = 1;
@@ -402,6 +477,7 @@ int main(int argc, char **argv) {
         }
     }
     if (empty) { result = 2; goto done; }
+    if (XG && xg_run(nunits, units)) { result = 2; info = 16; goto done; }
     rng_state = 0x2545F491u;
     if (SLS_DRY) sls_run();
     else if (SLS_FLIPS && sls_run()) { result = 1; goto check; }
@@ -501,6 +577,7 @@ check:
     }
 done:
     cyc = cost();
+    if (XG) printf("xg_cyc=%llu xg_rows=%llu xg_piv=%llu xg_ent=%llu xg_probes=%llu xg_stop=%d ", (unsigned long long)s_xgcyc, (unsigned long long)s_xgrows, (unsigned long long)s_xgpiv, (unsigned long long)s_xgent, (unsigned long long)s_xgprobes, s_xgstop);
     printf("res=%s info=%d conflicts=%llu decisions=%llu props=%llu visits=%llu scans=%llu moves=%llu "
            "sls_flips=%llu restarts=%llu emerg=%llu reduces=%llu learnlits=%llu top=%u est_cycles=%llu est_s50=%.3f\n",
            res_name[result], info, (unsigned long long)s_conf, (unsigned long long)s_dec,
