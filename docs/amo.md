@@ -13,8 +13,8 @@ but is required by the greedy below; the H-adjacency test is only a heuristic.)
 
 ## Algorithm (after XG unless XG proved UNSAT; before INIT; CDCL state untouched). C model: cdcl -k 1
 Scratch = store words [top, ut] (same as XG). Wn = (nvars+16)>>4 sixteen-bit words, QMAX = 64.
-Layout: ADJ (nvars+1) x Wn | GID nvars+1 | QA QMAX | CLS QMAX x Wn. ENABLED iff nvars >= 1 and
-(nvars+1)*Wn + (nvars+1) + QMAX + QMAX*Wn <= ut + 1 - top. Otherwise skip (continue).
+S = smallest power of two >= Wn (row stride). Layout from top: ADJ (nvars+1) x S | GID nvars+1 |
+QA QMAX | CLS QMAX x S. ENABLED iff nvars >= 1 and (nvars+1)*S + (nvars+1) + QMAX + QMAX*S <= ut + 1 - top. Otherwise skip (continue).
 1. Clear ADJ and GID.
 2. ADJ: for every stored clause of length 2 with both literals negative (-a v -b): set bit b of
    row a and bit a of row b.

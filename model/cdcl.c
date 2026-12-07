@@ -411,7 +411,8 @@ static int AMO = 0, s_amoen, s_amoq, s_amocls, s_amostop;
 static int amo_run(int nunits_) {
     enum { QMAX = 64 };
     long Wn = (nvars + 16) >> 4, D = (long)STORE_WORDS + 4096, ut = D - 1 - nunits_;
-    long need = (long)(nvars + 1) * Wn + (nvars + 1) + QMAX + QMAX * Wn;
+    long S = 1; while (S < Wn) S <<= 1;
+    long need = (long)(nvars + 1) * S + (nvars + 1) + QMAX + QMAX * S;
     s_amoen = nvars >= 1 && need <= ut + 1 - (long)top;
     if (!s_amoen) { s_amostop = 1; return 0; }
     int nw = (nvars + 1 + 63) / 64;

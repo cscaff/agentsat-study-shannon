@@ -19,8 +19,12 @@ class AMOResult:
 
 
 def amo_need(nvars, top):
+    """scratch words: ADJ rows and CLS rows have a power-of-two stride S >= Wn = (nvars+16)>>4."""
     Wn = (nvars + 16) >> 4
-    return (nvars + 1) * Wn + (nvars + 1) + QMAX + QMAX * Wn
+    S = 1
+    while S < Wn:
+        S <<= 1
+    return (nvars + 1) * S + (nvars + 1) + QMAX + QMAX * S
 
 
 def amo(nvars, stored, units, D):
