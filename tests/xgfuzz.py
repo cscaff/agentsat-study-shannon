@@ -6,7 +6,7 @@ CLI: python3 tests/xgfuzz.py N [start]   (runs N seeds, prints a summary)
 """
 import random, sys, os
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from xgmodel import xg, load_clauses, reference_unsat
+from xgmodel import xg, load_clauses, reference_unsat, xg_contract
 
 
 def xor_clauses(vs, rhs):
@@ -94,6 +94,12 @@ def check(seed, **params):
     n, cls, info = gen(seed)
     stored, units, empty = load_clauses(n, cls)
     res = xg(n, stored, units, **params)
+    en, rows, cu = xg_contract(n, stored, units, 57344)
+    if cu:
+        assert sat_solve(n, cls) is False, f"FALSE UNSAT (contract) seed={seed}"
+        assert reference_unsat(n, cls), f"contract UNSAT but reference not, seed={seed}"
+    if not params:
+        assert cu == (en and reference_unsat(n, cls)), f"contract != reference, seed={seed}"
     out = dict(unsat=res.unsat, stop=res.stop, rows=res.rows, mode=info['mode'], sat=None)
     if res.unsat:
         out['sat'] = sat_solve(n, cls)

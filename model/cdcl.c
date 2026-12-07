@@ -336,7 +336,7 @@ static const char *res_name[] = {"UNKNOWN", "SAT", "UNSAT", "REJECTED"};
 static int XG = 0, XG_TSIZE = 4096, XG_TFILL = -1, XG_MAXPROBE = 0, XG_MAXPIV = 0, XG_UNITS = 0,
            XG_KMAX = 7, XG_WBITS = 18;
 static long long XG_CAP = 0;
-static u64 s_xgrows, s_xgpiv, s_xgent, s_xgprobes; static int s_xgstop;
+static int s_xgen; static u64 s_xgrows, s_xgpiv, s_xgent, s_xgprobes; static int s_xgstop;
 static int xg_run(int nunits_, const int *units_) {
     int T = XG_TSIZE, tfill = XG_TFILL >= 0 ? XG_TFILL : T - 1;
     int W = (nvars + 1 + XG_WBITS - 1) / XG_WBITS, nw = (nvars + 1 + 63) / 64;
@@ -415,7 +415,7 @@ int main(int argc, char **argv) {
             case 'L': LUBY_UNIT = x; break; case 'R': REDUCE_FIRST = x; break;
             case 'I': REDUCE_INC = x; break; case 'S': STORE_WORDS = x; break;
             case 'V': RESERVE = x; break; case 'P': POLICY = x; break; case 'M': MINIMIZE = x; break;
-            case 'G': EMA = x; break; case 'F': SLS_FLIPS = x; break; case 'Z': SLS_NOSEED = x; break; case 'X': SLS_ONLY = x; break; case 'Y': SLS_DRY = x; break; case 'W': SLS_WORDS = x; break; case 'T': TIER2 = x; break; case 'N': MAX_VARS = x; break; case 'J': XG = x; break; case 'H': XG_TSIZE = x; break; case 'e': XG_TFILL = x; break; case 'j': XG_MAXPROBE = x; break; case 'E': XG_MAXPIV = x; break; case 'D': XG_CAP = x; break; case 'u': XG_UNITS = x; break; case 'A': TARGET = x; break; case 'B': MODES = x; break; case 'Q': SHUFFLE = x; break; case 'U': STABLE_UNIT = x; break; case 'K': MODE_FIRST = x; break;
+            case 'G': EMA = x; break; case 'F': SLS_FLIPS = x; break; case 'Z': SLS_NOSEED = x; break; case 'X': SLS_ONLY = x; break; case 'Y': SLS_DRY = x; break; case 'W': SLS_WORDS = x; break; case 'T': TIER2 = x; break; case 'N': MAX_VARS = x; break; case 'J': XG = x; break; case 'A': TARGET = x; break; case 'B': MODES = x; break; case 'Q': SHUFFLE = x; break; case 'U': STABLE_UNIT = x; break; case 'K': MODE_FIRST = x; break;
             default: fprintf(stderr, "bad option %s\n", argv[i - 1]); return 2;
             }
         } else if (!strcmp(argv[i], "-t")) trace = 1;
@@ -477,7 +477,17 @@ int main(int argc, char **argv) {
         }
     }
     if (empty) { result = 2; goto done; }
-    if (XG && xg_run(nunits, units)) { result = 2; info = 16; goto done; }
+    if (XG) {   /* hw contract: enabled iff the scratch fits (docs/xor.md), units are rows */
+        long ncand = 0; for (u32 c = 0; c < top; c += LEN(c) + 3) if (LEN(c) <= 7) ncand++;
+        long E = 1; while (E <= ncand) E <<= 1;
+        long W = (nvars + 1 + 17) / 18, D = (long)STORE_WORDS + 4096, ut = D - 1 - nunits;
+        s_xgen = nvars >= 1 && 13 * E + (long)(nvars + 2) * W + (nvars + 1) <= ut + 1 - (long)top;
+        if (s_xgen) {
+            long t = 1; while (t <= ncand + nunits) t <<= 1;
+            XG_TSIZE = (int)t; XG_TFILL = (int)t; XG_MAXPROBE = 0; XG_MAXPIV = 0; XG_CAP = 0; XG_UNITS = 1;
+            if (xg_run(nunits, units)) { result = 2; info = 16; goto done; }
+        }
+    }
     rng_state = 0x2545F491u;
     if (SLS_DRY) sls_run();
     else if (SLS_FLIPS && sls_run()) { result = 1; goto check; }
@@ -577,7 +587,7 @@ check:
     }
 done:
     cyc = cost();
-    if (XG) printf("xg_cyc=%llu xg_rows=%llu xg_piv=%llu xg_ent=%llu xg_probes=%llu xg_stop=%d ", (unsigned long long)s_xgcyc, (unsigned long long)s_xgrows, (unsigned long long)s_xgpiv, (unsigned long long)s_xgent, (unsigned long long)s_xgprobes, s_xgstop);
+    if (XG) printf("xg_en=%d xg_cyc=%llu xg_rows=%llu xg_piv=%llu xg_ent=%llu xg_probes=%llu xg_stop=%d ", s_xgen, (unsigned long long)s_xgcyc, (unsigned long long)s_xgrows, (unsigned long long)s_xgpiv, (unsigned long long)s_xgent, (unsigned long long)s_xgprobes, s_xgstop);
     printf("res=%s info=%d conflicts=%llu decisions=%llu props=%llu visits=%llu scans=%llu moves=%llu "
            "sls_flips=%llu restarts=%llu emerg=%llu reduces=%llu learnlits=%llu top=%u est_cycles=%llu est_s50=%.3f\n",
            res_name[result], info, (unsigned long long)s_conf, (unsigned long long)s_dec,
