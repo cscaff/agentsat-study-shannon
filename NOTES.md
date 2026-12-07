@@ -302,3 +302,11 @@ Order: (1) submit CDCL+SLS once verified; (2) store 56K (STORE_WORDS 53248) + VA
 - ref (C model): minimum L+5 12-bit store keeping all 19 alpha solves = 72K words = 54 BRAM vs 56 (-2 BRAM, ~-0.7 pt);
   split literal + header/pointer memories need 60 BRAM (worse). Confirms rejection.
 - No further design work planned; 837098b stays the candidate for the final unless a cheap, safe gain appears.
+
+## LEAD DECISION 2026-12-07 23:30 — XG (XOR + Gauss pre-phase), top priority
+- Organizers' reminder: keep working while budget remains. New lever found: 7 public instances nobody solves
+  (MRB0-001/017/018/084/088/089/090) are parity formulas; GF(2) Gauss over the detected XORs proves UNSAT
+  (bench/xor/, every XOR verified). ~ -40 PAR-2 on alpha. Spec: docs/xor.md.
+- hw: implement XG in solver (store scratch, no BRAM). ref: golden model + fuzzer + C model + vsim harness.
+- Plan: vsim-clean by ~Dec 8 12:00 UTC -> board -> submission-10; leave >= 1 evaluation slot before Dec 9 16:00.
+  If XG is not verified in time, 837098b stays the final candidate.
