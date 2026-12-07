@@ -254,6 +254,32 @@ cycles; CDCL time x0.55 = board (calibrated: reproduces entry 25 exactly, 19 / 2
   -> no gain; max_vars 4092 admits 129/171 but neither solves in 1000 s -> no gain.
 - Conclusion: no cheap verified knob changes the 1000 s count; the long budget adds ~3% solved.
 
+## XG verification + public scan (ref, 2026-12-07)
+- Golden model tests/xgmodel.py (params: kmax 7, tsize 4096, tfill, maxprobe, maxpiv, cyc_cap,
+  wbits 18, use_units; hash h=k; h=((h<<5)^(h>>9)^v)&0x3FFF over sorted vars, & (tsize-1), linear
+  probing; caps checked: table/rows immediately, cycles before each clause). Cycle model (to be
+  agreed with hw): 1/clause + k (sort) + 1/probe; Gauss 1/step + (word(h)+1) per xor + W per store.
+- Fuzzer tests/xgfuzz.py (k<=8, shuffled, dup clauses/lits, groups missing one clause, wrong-parity
+  sets, consistent/inconsistent, 3-SAT noise, units, tautologies, random caps): 20k seeds, 4850
+  XG UNSATs, all confirmed by minisat + an independent reference; mutants (wrong rhs, duplicate
+  counting, off-by-one count) are caught within <400 seeds. pytest: tests/test_xg.py.
+- C model: model/cdcl -J 1 (opts -H tsize -e tfill -j maxprobe -E maxpiv -D cyc_cap -u units);
+  UNSAT -> res=UNSAT info=16; == golden incl. cycles (tests/test_xg_cmodel.py); CDCL counts
+  unchanged otherwise. When hw enables XG, tools/vsim/compare.py must pass -J 1 (+ same params).
+  vsim harness: tools/vsim/compare_xg.py (fuzz + --public; needs Vtop to print res/info and
+  ideally xg_cyc/xg_rows/xg_piv/xg_ent/xg_probes/xg_stop).
+- Public scan (defaults, no caps hit): XG UNSAT on exactly MRB0-001/017/018/084/088/089/090;
+  max 220 hash entries, 219 pivots, 5037 row words (084), <= 17.1K cycles (0.3 ms).
+  Others: 086 (99% XOR, consistent), 094/186/195/5457c/130 partly XOR, consistent -> no answer.
+  Table full at 4096 on 129/148/149/171/196/207/208 (non-XOR clauses fill it) with up to 1.75M
+  probes (171): harmless but bound it (maxprobe ~32 or tfill 3/4). Row memory W*pivots reaches
+  72K words (171): maxpiv must be scratch_words / W. Gauss worst case ~n^3/18 cycles (~5e8 at
+  n=2047): add a cycle cap (e.g. 1e8).
+- Held-out (140, scrambled = renamed/shuffled/polarity: XG is invariant): public XOR-UNSAT
+  share 7/70 (tiers S x3, S-tight x4). If families are split in proportion -> ~14 held-out
+  instances, ~14 x (2000-0)/140 = ~200 PAR-2 off ~1430 (~-14% score). If "families kept
+  together" means whole families sit in one set, the gain could be 0 there.
+
 ## Team (session started 2026-12-05 03:30)
 - lead (me): coordination, submissions, LOG.md, NOTES.md.
 - `ref`: chip_share formula from site data; store size / max_vars / v2 CDCL (-M,-G) vs score sweep (C model).
