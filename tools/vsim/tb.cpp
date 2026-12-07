@@ -40,7 +40,8 @@ int main(int argc, char **argv) {
         ok = 1;
         for (auto &c : cls) { bool s = false; for (int l : c) if ((l > 0) == (bool)val[abs(l)]) { s = true; break; } if (!s) { ok = 0; break; } }
     }
-    printf("res=%s cycles=%llu conflicts=%u decisions=%u props=%u reduces=%u info=%u model_ok=%d sls=%d flips=%u\n", res, solve,
-           t->dbg_conflicts, t->dbg_decisions, t->dbg_props, t->dbg_reduces, t->info, ok, (int)t->dbg_sls_won, t->dbg_flips);
+    printf("res=%s cycles=%llu conflicts=%u decisions=%u props=%u reduces=%u info=%u model_ok=%d sls=%d flips=%u xg_res=%u xg_rows=%u xg_cyc=%u\n", res, solve,
+           t->dbg_conflicts, t->dbg_decisions, t->dbg_props, t->dbg_reduces, t->info, ok, (int)t->dbg_sls_won, t->dbg_flips,
+           (unsigned)t->dbg_xg_res, (unsigned)t->dbg_xg_rows, (unsigned)t->dbg_xg_cyc);
     return 0;
 }

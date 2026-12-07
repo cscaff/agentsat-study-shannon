@@ -35,6 +35,7 @@ INFO_LOAD_OVF = 1
 INFO_STORE_FULL = 2
 INFO_BAD_VAR = 4
 INFO_SLS = 8          # SAT found by the SLS engine (sls.py); RESULT=1
+INFO_XG = 16          # UNSAT proved by the XG pre-phase (XOR/GF(2) inconsistency)
 
 
 def var(lit):
@@ -801,7 +802,8 @@ class Core(Elaboratable):
                         m.d.sync += xh.eq(newh)
                         m.next = "RED0"
                     with m.Elif(x0[0]):
-                        m.d.sync += [result.eq(2), self.xg_res.eq(3), xact.eq(0)]
+                        m.d.sync += [result.eq(2), info.eq(INFO_XG), self.xg_res.eq(3),
+                                     xact.eq(0)]
                         m.next = "DONE"
                     with m.Else():
                         m.next = "ROWDONE"

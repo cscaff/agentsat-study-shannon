@@ -346,3 +346,10 @@ Order: (1) submit CDCL+SLS once verified; (2) store 56K (STORE_WORDS 53248) + VA
 - hw: implement XG in solver (store scratch, no BRAM). ref: golden model + fuzzer + C model + vsim harness.
 - Plan: vsim-clean by ~Dec 8 12:00 UTC -> board -> submission-10; leave >= 1 evaluation slot before Dec 9 16:00.
   If XG is not verified in time, 837098b stays the final candidate.
+
+## LEAD DECISION 2026-12-08 00:10 — AMO counting pre-phase (second, after XG)
+- ref found graph-colouring UNSATs: 068/074/076 + MRB1-7aaf3275 (never solved by anyone). Rule: pairwise-disjoint
+  all-positive clauses Q whose vars are covered by m verified at-most-one cliques (negative binaries); |Q| > m -> UNSAT.
+  Sound by counting. ~ -23 PAR-2 on alpha. bench/xor/amoscan.py.
+- ref writes docs/amo.md + golden model + fuzz + amo.py RTL (separate module); hw integrates after XG.
+  Cut-off for AMO integration: ~Dec 8 14:00 UTC, else ship XG only.
