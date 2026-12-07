@@ -11,7 +11,7 @@ sum over Q of (#true vars in q) = sum over classes of (#true members, with multi
 and it must be >= |Q|. So |Q| > #classes => UNSAT. (Disjointness of Q is not needed for soundness
 but is required by the greedy below; the H-adjacency test is only a heuristic.)
 
-## Algorithm (after XG returns 'continue'; before INIT; CDCL state untouched)
+## Algorithm (after XG unless XG proved UNSAT; before INIT; CDCL state untouched). C model: cdcl -k 1
 Scratch = store words [top, ut] (same as XG). Wn = (nvars+16)>>4 sixteen-bit words, QMAX = 64.
 Layout: ADJ (nvars+1) x Wn | GID nvars+1 | QA QMAX | CLS QMAX x Wn. ENABLED iff nvars >= 1 and
 (nvars+1)*Wn + (nvars+1) + QMAX + QMAX*Wn <= ut + 1 - top. Otherwise skip (continue).

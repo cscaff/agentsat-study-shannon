@@ -405,6 +405,55 @@ static int xg_run(int nunits_, const int *units_) {
     return unsat;
 }
 
+
+/* ---- AMO: pigeonhole counting pre-phase (docs/amo.md, golden tests/amomodel.py). UNSAT-only. */
+static int AMO = 0, s_amoen, s_amoq, s_amocls, s_amostop;
+static int amo_run(int nunits_) {
+    enum { QMAX = 64 };
+    long Wn = (nvars + 16) >> 4, D = (long)STORE_WORDS + 4096, ut = D - 1 - nunits_;
+    long need = (long)(nvars + 1) * Wn + (nvars + 1) + QMAX + QMAX * Wn;
+    s_amoen = nvars >= 1 && need <= ut + 1 - (long)top;
+    if (!s_amoen) { s_amostop = 1; return 0; }
+    int nw = (nvars + 1 + 63) / 64;
+    u64 *adj = calloc((size_t)(nvars + 1) * nw, sizeof(u64));
+    int *gid = calloc(nvars + 1, sizeof(int));
+    for (u32 c = 0; c < top; c += LEN(c) + 3)
+        if (LEN(c) == 2 && (LIT(c, 0) & 1) && (LIT(c, 1) & 1)) {
+            int a = LIT(c, 0) >> 1, b = LIT(c, 1) >> 1;
+            adj[(size_t)a * nw + (b >> 6)] |= 1ull << (b & 63); adj[(size_t)b * nw + (a >> 6)] |= 1ull << (a & 63);
+        }
+    u32 qa[QMAX]; int nq = 0;
+    for (u32 c = 0; c < top && nq < QMAX; c += LEN(c) + 3) {
+        int L = LEN(c), ok = L >= 3;
+        for (int k = 0; k < L && ok; k++) if (LIT(c, k) & 1) ok = 0;
+        if (!ok) continue;
+        for (int k = 0; k < L && ok; k++) if (gid[LIT(c, k) >> 1]) ok = 0;
+        if (!ok) continue;
+        u64 hit = 0;
+        for (int k = 0; k < L; k++) { int v = LIT(c, k) >> 1;
+            for (int b = 1; b <= nvars; b++) if (gid[b] && ((adj[(size_t)v * nw + (b >> 6)] >> (b & 63)) & 1)) hit |= 1ull << (gid[b] - 1); }
+        u64 want = nq == 64 ? ~0ull : (1ull << nq) - 1;
+        if (hit != want) continue;
+        qa[nq++] = c; for (int k = 0; k < L; k++) gid[LIT(c, k) >> 1] = nq;
+    }
+    s_amoq = nq; int unsat = 0;
+    if (nq < 2) s_amostop = 2;
+    else {
+        u64 *cls = calloc((size_t)QMAX * nw, sizeof(u64)); int ncl = 0, stop = 0;
+        for (int i = 0; i < nq && !stop; i++) { u32 c = qa[i];
+            for (int k = 0; k < (int)LEN(c) && !stop; k++) { int v = LIT(c, k) >> 1, j;
+                for (j = 0; j < ncl; j++) { int sub = 1; for (int w = 0; w < nw; w++) if (cls[(size_t)j * nw + w] & ~adj[(size_t)v * nw + w]) { sub = 0; break; } if (sub) break; }
+                if (j < ncl) cls[(size_t)j * nw + (v >> 6)] |= 1ull << (v & 63);
+                else if (ncl + 1 >= nq) { ncl++; stop = 1; }
+                else { cls[(size_t)ncl * nw + (v >> 6)] |= 1ull << (v & 63); ncl++; }
+            } }
+        s_amocls = ncl; if (stop) s_amostop = 3; else unsat = nq > ncl;
+        free(cls);
+    }
+    free(adj); free(gid);
+    return unsat;
+}
+
 int main(int argc, char **argv) {
     const char *fn = NULL;
     for (int i = 1; i < argc; i++) {
@@ -415,7 +464,7 @@ int main(int argc, char **argv) {
             case 'L': LUBY_UNIT = x; break; case 'R': REDUCE_FIRST = x; break;
             case 'I': REDUCE_INC = x; break; case 'S': STORE_WORDS = x; break;
             case 'V': RESERVE = x; break; case 'P': POLICY = x; break; case 'M': MINIMIZE = x; break;
-            case 'G': EMA = x; break; case 'F': SLS_FLIPS = x; break; case 'Z': SLS_NOSEED = x; break; case 'X': SLS_ONLY = x; break; case 'Y': SLS_DRY = x; break; case 'W': SLS_WORDS = x; break; case 'T': TIER2 = x; break; case 'N': MAX_VARS = x; break; case 'J': XG = x; break; case 'A': TARGET = x; break; case 'B': MODES = x; break; case 'Q': SHUFFLE = x; break; case 'U': STABLE_UNIT = x; break; case 'K': MODE_FIRST = x; break;
+            case 'G': EMA = x; break; case 'F': SLS_FLIPS = x; break; case 'Z': SLS_NOSEED = x; break; case 'X': SLS_ONLY = x; break; case 'Y': SLS_DRY = x; break; case 'W': SLS_WORDS = x; break; case 'T': TIER2 = x; break; case 'N': MAX_VARS = x; break; case 'J': XG = x; break; case 'k': AMO = x; break; case 'A': TARGET = x; break; case 'B': MODES = x; break; case 'Q': SHUFFLE = x; break; case 'U': STABLE_UNIT = x; break; case 'K': MODE_FIRST = x; break;
             default: fprintf(stderr, "bad option %s\n", argv[i - 1]); return 2;
             }
         } else if (!strcmp(argv[i], "-t")) trace = 1;
@@ -489,6 +538,7 @@ int main(int argc, char **argv) {
             if (xg_run(nunits, units)) { result = 2; info = 16; goto done; }
         }
     }
+    if (AMO && amo_run(nunits)) { result = 2; info = 32; goto done; }
     rng_state = 0x2545F491u;
     if (SLS_DRY) sls_run();
     else if (SLS_FLIPS && sls_run()) { result = 1; goto check; }
@@ -588,6 +638,7 @@ check:
     }
 done:
     cyc = cost();
+    if (AMO) printf("amo_en=%d amo_q=%d amo_cls=%d amo_stop=%d ", s_amoen, s_amoq, s_amocls, s_amostop);
     if (XG) printf("xg_en=%d xg_cyc=%llu xg_rows=%llu xg_piv=%llu xg_ent=%llu xg_probes=%llu xg_stop=%d ", s_xgen, (unsigned long long)s_xgcyc, (unsigned long long)(s_xgen ? s_xgrows2 + nunits_out : 0), (unsigned long long)s_xgpiv, (unsigned long long)s_xgent, (unsigned long long)s_xgprobes, s_xgstop);
     printf("res=%s info=%d conflicts=%llu decisions=%llu props=%llu visits=%llu scans=%llu moves=%llu "
            "sls_flips=%llu restarts=%llu emerg=%llu reduces=%llu learnlits=%llu top=%u est_cycles=%llu est_s50=%.3f\n",
