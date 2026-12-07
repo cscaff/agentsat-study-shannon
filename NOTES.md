@@ -280,6 +280,16 @@ cycles; CDCL time x0.55 = board (calibrated: reproduces entry 25 exactly, 19 / 2
   instances, ~14 x (2000-0)/140 = ~200 PAR-2 off ~1430 (~-14% score). If "families kept
   together" means whole families sit in one set, the gain could be 0 there.
 
+## Side study: pigeonhole counting pre-phase (ref, 2026-12-07) — bench/xor/amoscan.py
+068/074/076 (+ MRB1-7aaf3275) are graph colouring (disjoint all-positive ALO clauses of length
+C = colours, negative binaries per edge per colour). Sound rule: disjoint positive clauses Q, vars(Q)
+covered by m cliques of the negative-binary graph (AMO), |Q| > m -> UNSAT. Greedy in load order
+(Q = groups pairwise linked by some negbin; cover = first class all-adjacent) gives Q/m =
+17/12, 15/12, 18/13, 25/12: UNSAT on all 4 (never solved by anyone; GT unknown). No other public
+instance is affected. Fuzz (3000 random colouring+noise, renamed/shuffled): 70 UNSAT, all minisat-confirmed.
+Other families: 023/169 (exactly-one groups, Q = cover), 106 (overlapping ALOs), 155/156/206-208
+(k=2 equivalences + long clauses), 172-177 (3-SAT, no structure), 159 (long clauses): nothing cheap.
+
 ## Team (session started 2026-12-05 03:30)
 - lead (me): coordination, submissions, LOG.md, NOTES.md.
 - `ref`: chip_share formula from site data; store size / max_vars / v2 CDCL (-M,-G) vs score sweep (C model).
