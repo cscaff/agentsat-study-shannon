@@ -336,7 +336,7 @@ static const char *res_name[] = {"UNKNOWN", "SAT", "UNSAT", "REJECTED"};
 static int XG = 0, XG_TSIZE = 4096, XG_TFILL = -1, XG_MAXPROBE = 0, XG_MAXPIV = 0, XG_UNITS = 0,
            XG_KMAX = 7, XG_WBITS = 18;
 static long long XG_CAP = 0;
-static int s_xgen; static u64 s_xgrows, s_xgpiv, s_xgent, s_xgprobes; static int s_xgstop;
+static int s_xgen, nunits_out; static u64 s_xgrows2, s_xgrows, s_xgpiv, s_xgent, s_xgprobes; static int s_xgstop;
 static int xg_run(int nunits_, const int *units_) {
     int T = XG_TSIZE, tfill = XG_TFILL >= 0 ? XG_TFILL : T - 1;
     int W = (nvars + 1 + XG_WBITS - 1) / XG_WBITS, nw = (nvars + 1 + 63) / 64;
@@ -382,7 +382,7 @@ static int xg_run(int nunits_, const int *units_) {
         if (!((tm[e * 2 + p] >> idx) & 1)) {
             tm[e * 2 + p] |= 1ull << idx; tc[e * 2 + p]++;
             if (tc[e * 2 + p] == (1 << (L - 1)) && !td[e * 2 + p]) {
-                td[e * 2 + p] = 1; s_xgrows++;
+                td[e * 2 + p] = 1; s_xgrows++; if (L >= 2) s_xgrows2++;
                 memset(row, 0, nw * sizeof(u64)); row[0] = p ^ 1;
                 for (int i = 0; i < L; i++) { int v = lits[i] >> 1; row[v >> 6] ^= 1ull << (v & 63); }
                 for (;;) {     /* Gauss */
@@ -480,8 +480,9 @@ int main(int argc, char **argv) {
     if (XG) {   /* hw contract: enabled iff the scratch fits (docs/xor.md), units are rows */
         long ncand = 0; for (u32 c = 0; c < top; c += LEN(c) + 3) if (LEN(c) <= 7) ncand++;
         long E = 1; while (E <= ncand) E <<= 1;
-        long W = (nvars + 1 + 17) / 18, D = (long)STORE_WORDS + 4096, ut = D - 1 - nunits;
-        s_xgen = nvars >= 1 && 13 * E + (long)(nvars + 2) * W + (nvars + 1) <= ut + 1 - (long)top;
+        long W = (nvars + 16) >> 4, D = (long)STORE_WORDS + 4096, ut = D - 1 - nunits;   /* == tests/xgref.py */
+        nunits_out = nunits;
+        s_xgen = nvars >= 1 && 17 * E + (long)(nvars + 2) * W + (nvars + 1) <= ut + 1 - (long)top;
         if (s_xgen) {
             long t = 1; while (t <= ncand + nunits) t <<= 1;
             XG_TSIZE = (int)t; XG_TFILL = (int)t; XG_MAXPROBE = 0; XG_MAXPIV = 0; XG_CAP = 0; XG_UNITS = 1;
@@ -587,7 +588,7 @@ check:
     }
 done:
     cyc = cost();
-    if (XG) printf("xg_en=%d xg_cyc=%llu xg_rows=%llu xg_piv=%llu xg_ent=%llu xg_probes=%llu xg_stop=%d ", s_xgen, (unsigned long long)s_xgcyc, (unsigned long long)s_xgrows, (unsigned long long)s_xgpiv, (unsigned long long)s_xgent, (unsigned long long)s_xgprobes, s_xgstop);
+    if (XG) printf("xg_en=%d xg_cyc=%llu xg_rows=%llu xg_piv=%llu xg_ent=%llu xg_probes=%llu xg_stop=%d ", s_xgen, (unsigned long long)s_xgcyc, (unsigned long long)(s_xgen ? s_xgrows2 + nunits_out : 0), (unsigned long long)s_xgpiv, (unsigned long long)s_xgent, (unsigned long long)s_xgprobes, s_xgstop);
     printf("res=%s info=%d conflicts=%llu decisions=%llu props=%llu visits=%llu scans=%llu moves=%llu "
            "sls_flips=%llu restarts=%llu emerg=%llu reduces=%llu learnlits=%llu top=%u est_cycles=%llu est_s50=%.3f\n",
            res_name[result], info, (unsigned long long)s_conf, (unsigned long long)s_dec,

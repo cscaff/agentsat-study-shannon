@@ -206,19 +206,19 @@ def store_depth(nvars, ncls_hdr, nlits_raw):
 
 
 def xg_enabled(nvars, stored, units, D):
+    """hw (solver.py 0e9ef07, tests/xgref.py): E = next pow2 > ncand, 17-word entries,
+    16-bit row words W = (nvars+16)>>4."""
     ncand = sum(1 for c in stored if 2 <= len(c) <= 7)
-    E = 1
-    while E <= ncand:
-        E <<= 1
-    W = (nvars + 1 + 17) // 18
+    E = 1 << ncand.bit_length()
+    W = (nvars + 16) >> 4
     top = sum(len(c) + 3 for c in stored)
     ut = D - 1 - len(units)
-    need = 13 * E + (nvars + 2) * W + (nvars + 1)
+    need = 17 * E + (nvars + 2) * W + nvars + 1
     return nvars >= 1 and need <= ut + 1 - top
 
 
 def xg_contract(nvars, stored, units, D):
-    """-> (enabled, rows, unsat). rows = distinct detected (vars, rhs) XOR rows + distinct unit rows."""
+    """-> (enabled, rows, unsat). rows = units (each) + complete XOR groups; == tests/xgref.py."""
     en = xg_enabled(nvars, stored, units, D)
     groups = {}
     for c in stored:
@@ -230,15 +230,13 @@ def xg_contract(nvars, stored, units, D):
         sg = sum((l & 1) << i for i, l in enumerate(sl))
         p = bin(sg).count('1') & 1
         groups.setdefault((vs, p), set()).add(sg & ((1 << (k - 1)) - 1))
-    rows = set()
+    rows = [((u >> 1,), 1 - (u & 1)) for u in units]          # every unit is a row
     for (vs, p), idxs in groups.items():
         if len(idxs) == 1 << (len(vs) - 1):
-            rows.add((vs, p ^ 1))
-    for u in units:
-        rows.add(((u >> 1,), 1 - (u & 1)))
+            rows.append((vs, p ^ 1))
     piv = {}
     unsat = False
-    for vs, rhs in sorted(rows):
+    for vs, rhs in rows:
         r = rhs
         for v in vs:
             r ^= 1 << v
