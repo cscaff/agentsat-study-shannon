@@ -46,4 +46,4 @@ Format: time (UTC) | tag | commit | what changed | result
 - What: identical design to submission-11 (f7902b6); info.yaml sourcefiles + amo.py; description now mentions the UNSAT pre-phases.
 - Verification: elaborated Entry from an empty dir with only the listed sourcefiles (OK; without amo.py reproduces the site error). Design checks as submission-11.
 - Expected: as submission-11: 30 solved, score ~270.
-- Result: (pending)
+- Result (12:15 UTC Dec 8): entry 38 done: score 271.192, PAR-2 235.003, 30 solved (17 SAT, 13 UNSAT), share 0.153993, 63.0 MHz, wrong_unsat 0. Rank 1 (Turing 331.121). Outcomes: 32 timeout, 5 rejected (size), 3 skipped.

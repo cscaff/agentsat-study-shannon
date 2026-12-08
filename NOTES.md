@@ -399,3 +399,8 @@ Order: (1) submit CDCL+SLS once verified; (2) store 56K (STORE_WORDS 53248) + VA
 - Re-entered as submission-12 = e6f790a (branch sub11-fix: same design + info.yaml fix) = entry 38. main's info.yaml was fixed in 72d22be.
 - GATE before every tag: elaborate Entry from an empty dir containing only the sourcefiles (/tmp/elab.py style).
   When EO goes in, add eo.py to sourcefiles.
+
+## STATUS 2026-12-08 12:15 UTC (lead)
+- submission-12 (e6f790a = f7902b6 design, XG + AMO) = entry 38: score 271.192, 30 solved, share 0.154, RANK 1.
+- Next: submission-13 = a928af6 (817656d design: XG + RR-AMO + EO; ref review GO, board 60/60), tag at 13:13 UTC.
+  Expected 32 solved (+023, +106), PAR-2 ~224, share ~0.16, score ~260.
