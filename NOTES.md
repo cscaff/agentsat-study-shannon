@@ -371,3 +371,9 @@ Order: (1) submit CDCL+SLS once verified; (2) store 56K (STORE_WORDS 53248) + VA
   Sound by counting. ~ -23 PAR-2 on alpha. bench/xor/amoscan.py.
 - ref writes docs/amo.md + golden model + fuzz + amo.py RTL (separate module); hw integrates after XG.
   Cut-off for AMO integration: ~Dec 8 14:00 UTC, else ship XG only.
+
+## STATUS 2026-12-08 08:01 UTC (lead)
+- submission-10 (ce48e7a, XG) = entry 36: score 295.039, 26 solved, share 0.144, RANK 1 (Turing 331.1).
+- f7902b6 (XG + AMO) is board-verified by hw: 56/56, 0 wrong, the 4 AMO UNSATs answer in < 20 ms, compare.py all 70 MATCH.
+  This is the submission-11 candidate; tag after 08:45 UTC (3 h interval). Expected 30 solved, PAR-2 ~235.
+- Next: hw XG area trim (only with a full re-verification). Final version frozen well before Dec 9 ~10:00 UTC.

@@ -30,4 +30,4 @@ Format: time (UTC) | tag | commit | what changed | result
   compare.py all 70 MATCH (CDCL counts unchanged); board 24 instances x2 48/48, 0 wrong; XG UNSAT 001/017/018/084/088/089/090
   in < 2 ms. PnR Fmax 71.4 (board build) at 62.5 MHz. Area ~+2.4K LUT4, +440 FF, BRAM unchanged.
 - Expected: 26 solved (19 + 7), PAR-2 ~258, share ~0.144, score ~295 (vs 338.43).
-- Result: (pending)
+- Result (08:01 UTC Dec 8): entry 36 done: score 295.039, PAR-2 257.859, 26 solved, share 0.144189, 63.0 MHz, wrong_unsat 0. Rank 1 (Turing 331.121, Lovelace 343.459). Matches the prediction.
