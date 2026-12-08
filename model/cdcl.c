@@ -457,6 +457,51 @@ static int amo_run(int nunits_) {
     return unsat;
 }
 
+
+/* ---- EO: exactly-one rows + GF(2) Gauss (golden tests/eomodel.eo_stage). UNSAT-only. */
+static int EOS = 0, s_eoen, s_eorows;
+static int eo_run(int nunits_, const int *units_) {
+    long W = (nvars + 16) >> 4, S = 1; while (S < W) S <<= 1;
+    long D = (long)STORE_WORDS + 4096, ut = D - 1 - nunits_;
+    s_eoen = nvars >= 1 && (long)(nvars + 1) * S + (long)(nvars + 2) * W + nvars + 1 <= ut + 1 - (long)top;
+    if (!s_eoen) return 0;
+    int nw = (nvars + 1 + 63) / 64;
+    u64 *adj = calloc((size_t)(nvars + 1) * nw, sizeof(u64));
+    for (u32 c = 0; c < top; c += LEN(c) + 3)
+        if (LEN(c) == 2 && (LIT(c, 0) & 1) && (LIT(c, 1) & 1)) {
+            int a = LIT(c, 0) >> 1, b = LIT(c, 1) >> 1;
+            adj[(size_t)a * nw + (b >> 6)] |= 1ull << (b & 63); adj[(size_t)b * nw + (a >> 6)] |= 1ull << (a & 63);
+        }
+    u64 *pool = malloc((size_t)(nvars + 2) * nw * sizeof(u64)); int *pv = malloc((nvars + 1) * sizeof(int));
+    for (int v = 0; v <= nvars; v++) pv[v] = -1;
+    int npiv = 0, unsat = 0; u64 *row = malloc(nw * sizeof(u64));
+    /* returns 1 on 0 = 1 */
+    #define EO_REDUCE() do { for (;;) { int hb = -1; \
+        for (int w = nw - 1; w >= 0 && hb < 0; w--) { u64 x_ = w ? row[w] : (row[0] & ~1ull); if (x_) hb = w * 64 + 63 - __builtin_clzll(x_); } \
+        if (hb < 0) { if (row[0] & 1) unsat = 1; break; } \
+        if (pv[hb] >= 0) { u64 *q_ = pool + (size_t)pv[hb] * nw; for (int w = 0; w < nw; w++) row[w] ^= q_[w]; } \
+        else { pv[hb] = npiv; memcpy(pool + (size_t)npiv * nw, row, nw * sizeof(u64)); npiv++; break; } } } while (0)
+    for (int i = 0; i < nunits_ && !unsat; i++) {
+        int l = units_[i], v = l >> 1; memset(row, 0, nw * sizeof(u64));
+        row[v >> 6] |= 1ull << (v & 63); row[0] |= (u64)(1 - (l & 1)); EO_REDUCE();
+    }
+    s_eorows = 0;
+    for (u32 c = 0; c < top && !unsat; c += LEN(c) + 3) {
+        int L = LEN(c), ok = L >= 2;
+        for (int k = 0; k < L && ok; k++) if (LIT(c, k) & 1) ok = 0;
+        for (int a = 0; a < L && ok; a++) for (int b = a + 1; b < L && ok; b++) {
+            int va = LIT(c, a) >> 1, vb = LIT(c, b) >> 1;
+            if (!((adj[(size_t)va * nw + (vb >> 6)] >> (vb & 63)) & 1)) ok = 0; }
+        if (!ok) continue;
+        s_eorows++; memset(row, 0, nw * sizeof(u64)); row[0] = 1;
+        for (int k = 0; k < L; k++) { int v = LIT(c, k) >> 1; row[v >> 6] |= 1ull << (v & 63); }
+        EO_REDUCE();
+    }
+    #undef EO_REDUCE
+    free(adj); free(pool); free(pv); free(row);
+    return unsat;
+}
+
 int main(int argc, char **argv) {
     const char *fn = NULL;
     for (int i = 1; i < argc; i++) {
@@ -467,7 +512,7 @@ int main(int argc, char **argv) {
             case 'L': LUBY_UNIT = x; break; case 'R': REDUCE_FIRST = x; break;
             case 'I': REDUCE_INC = x; break; case 'S': STORE_WORDS = x; break;
             case 'V': RESERVE = x; break; case 'P': POLICY = x; break; case 'M': MINIMIZE = x; break;
-            case 'G': EMA = x; break; case 'F': SLS_FLIPS = x; break; case 'Z': SLS_NOSEED = x; break; case 'X': SLS_ONLY = x; break; case 'Y': SLS_DRY = x; break; case 'W': SLS_WORDS = x; break; case 'T': TIER2 = x; break; case 'N': MAX_VARS = x; break; case 'J': XG = x; break; case 'k': AMO = x; break; case 'A': TARGET = x; break; case 'B': MODES = x; break; case 'Q': SHUFFLE = x; break; case 'U': STABLE_UNIT = x; break; case 'K': MODE_FIRST = x; break;
+            case 'G': EMA = x; break; case 'F': SLS_FLIPS = x; break; case 'Z': SLS_NOSEED = x; break; case 'X': SLS_ONLY = x; break; case 'Y': SLS_DRY = x; break; case 'W': SLS_WORDS = x; break; case 'T': TIER2 = x; break; case 'N': MAX_VARS = x; break; case 'J': XG = x; break; case 'k': AMO = x; break; case 'E': EOS = x; break; case 'A': TARGET = x; break; case 'B': MODES = x; break; case 'Q': SHUFFLE = x; break; case 'U': STABLE_UNIT = x; break; case 'K': MODE_FIRST = x; break;
             default: fprintf(stderr, "bad option %s\n", argv[i - 1]); return 2;
             }
         } else if (!strcmp(argv[i], "-t")) trace = 1;
@@ -542,6 +587,7 @@ int main(int argc, char **argv) {
         }
     }
     if (AMO && amo_run(nunits)) { result = 2; info = 32; goto done; }
+    if (EOS && eo_run(nunits, units)) { result = 2; info = 64; goto done; }
     rng_state = 0x2545F491u;
     if (SLS_DRY) sls_run();
     else if (SLS_FLIPS && sls_run()) { result = 1; goto check; }
@@ -641,6 +687,7 @@ check:
     }
 done:
     cyc = cost();
+    if (EOS) printf("eo_en=%d eo_rows=%d ", s_eoen, s_eorows);
     if (AMO) printf("amo_en=%d amo_q=%d amo_cls=%d amo_stop=%d ", s_amoen, s_amoq, s_amocls, s_amostop);
     if (XG) printf("xg_en=%d xg_cyc=%llu xg_rows=%llu xg_piv=%llu xg_ent=%llu xg_probes=%llu xg_stop=%d ", s_xgen, (unsigned long long)s_xgcyc, (unsigned long long)(s_xgen ? s_xgrows2 + nunits_out : 0), (unsigned long long)s_xgpiv, (unsigned long long)s_xgent, (unsigned long long)s_xgprobes, s_xgstop);
     printf("res=%s info=%d conflicts=%llu decisions=%llu props=%llu visits=%llu scans=%llu moves=%llu "
