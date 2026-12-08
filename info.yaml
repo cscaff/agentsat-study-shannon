@@ -4,7 +4,7 @@ yaml_version: 1
 project:
   title: "Team Shannon solver"
   author: "Team Shannon"
-  description: "CDCL in hardware: 2-watched-literal BCP, 1UIP learning, VMTF, phase saving, EMA (glucose-style) restarts, learned-clause reduction; a probSAT local search runs concurrently (SAT only). UNSAT-only pre-phases before CDCL: XOR detection + GF(2) Gaussian elimination, and an at-most-one counting argument."
+  description: "CDCL in hardware: 2-watched-literal BCP, 1UIP learning, VMTF, phase saving, EMA (glucose-style) restarts, learned-clause reduction; a probSAT local search runs concurrently (SAT only). UNSAT-only pre-phases before CDCL: XOR detection + GF(2) Gaussian elimination, an at-most-one counting argument, and exactly-one constraints as GF(2) parity rows."
   language: amaranth          # amaranth | verilog
   clock_hz: 62500000          # your design clock, in Hz
   # include_dirs: []          # Verilog only: relative include directories
