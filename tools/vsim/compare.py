@@ -29,6 +29,29 @@ bad = 0
 for line in out.splitlines():
     n, *kv = line.split()
     h = dict(x.split("=") for x in kv)
+    if h.get("amo_res") == "3":
+        # AMO pre-phase proved UNSAT: must agree with tests/amomodel.py
+        sys.path.insert(0, os.path.join(ROOT, "tests"))
+        from amomodel import amo
+        from xgmodel import load_clauses, store_depth
+        nv_, cls_, cur_ = 0, [], []
+        for ln in open(os.path.join(tmp, n + ".cnf")):
+            if ln.startswith("p"):
+                nv_ = int(ln.split()[2])
+            elif ln[:1] not in "c%":
+                for t_ in ln.split():
+                    x_ = int(t_)
+                    if x_ == 0:
+                        cls_.append(cur_); cur_ = []
+                    else:
+                        cur_.append(x_)
+        st_, un_, _ = load_clauses(nv_, cls_)
+        r_ = amo(nv_, st_, un_, store_depth(nv_, len(cls_), sum(map(len, cls_))))
+        same = h["res"] == "UNSAT" and h["info"] == "32" and r_.unsat
+        bad += not same
+        print(f"{n:22s} AMO-UNSAT cycles={h['cycles']:>12s} q={r_.q} classes={r_.classes} "
+              + ("MATCH" if same else f"MISMATCH hw={h}"), flush=True)
+        continue
     if h.get("xg_res") == "3":
         # XG pre-phase proved UNSAT: must agree with tests/xgref.py (CDCL never ran)
         sys.path.insert(0, os.path.join(ROOT, "tests"))

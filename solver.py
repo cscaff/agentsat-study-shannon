@@ -12,7 +12,7 @@ rewrites the clause store.
 """
 
 from amaranth import Array, Cat, C, Const, Elaboratable, Module, Mux, Signal, signed
-from amaranth.hdl import ResetInserter
+from amaranth.hdl import EnableInserter, ResetInserter
 from amaranth.lib.memory import Memory
 
 from store import StoreBank
@@ -36,6 +36,7 @@ INFO_STORE_FULL = 2
 INFO_BAD_VAR = 4
 INFO_SLS = 8          # SAT found by the SLS engine (sls.py); RESULT=1
 INFO_XG = 16          # UNSAT proved by the XG pre-phase (XOR/GF(2) inconsistency)
+INFO_AMO = 32         # UNSAT proved by the AMO pre-phase (pigeonhole counting)
 
 
 def var(lit):
@@ -46,7 +47,7 @@ class Core(Elaboratable):
     def __init__(self, depth=DEPTH, limit=DEPTH - 4096, load_slack=1024, luby_shift=8,
                  reduce_first=2000, reduce_inc=300, stamp_bits=16, prim=True, ema=True,
                  ema_min_since=50, ema_min_conflicts=4096, alt_depth=None, alt_limit=None,
-                 xg=True, xg_cap=1 << 27):
+                 xg=True, xg_cap=1 << 27, amo=True):
         # xg: XOR detection + GF(2) elimination pre-phase (docs/xor.md); UNSAT or continue.
         # alt_depth/alt_limit: second store geometry used while `alt` is high (SLS-in-store
         # mode: the SLS owns the store words [alt_depth, depth), docs/sls.md)
@@ -65,6 +66,11 @@ class Core(Elaboratable):
         self.ema_min_conflicts = ema_min_conflicts
         self.alt_depth, self.alt_limit = alt_depth, alt_limit
         self.xg, self.xg_cap = xg, xg_cap
+        self.amo = None
+        if amo:
+            from amo import AMO
+            self.amo = AMO(vb=VB)       # pigeonhole pre-phase after XG (docs/amo.md)
+        self.amo_res = Signal(3)        # 0 not run, 2 continue, 3 UNSAT (debug)
         # XG debug: 0 not run, 1 disabled (no room), 2 continue, 3 UNSAT, 4 cycle cap
         self.xg_res = Signal(3)
         self.xg_cycles = Signal(32)
@@ -405,6 +411,7 @@ class Core(Elaboratable):
         with m.If(lw_pend):
             st_write(lw_addr, lw_data)
 
+        AFTER_XG = "AMO0" if self.amo is not None else "INIT"
         if self.xg:
             XK = 7
             xc = Signal(18); xlen = Signal(VB + 1); xq = Signal(VB + 1)
@@ -419,6 +426,7 @@ class Core(Elaboratable):
             xh = Signal(VB); rw = Signal(8); pa = Signal(18); xt = Signal(16)
             found = Signal(); newh = Signal(VB); x0 = Signal(16); retu = Signal()
             xcyc = Signal(28); xact = Signal()
+            moff = Signal(4); coff = Signal(5); vwd = Signal(VB - 4); vbt = Signal(4)
             hw = xh[4:]
             uteff = Signal(18)
             xr = Signal(18)             # store read data latched (sd of the previous cycle):
@@ -512,7 +520,7 @@ class Core(Elaboratable):
                         m.d.sync += result.eq(2)
                         m.next = "DONE"
                     with m.Else():
-                        m.next = "XG0" if self.xg else "INIT"
+                        m.next = "XG0" if self.xg else ("AMO0" if self.amo is not None else "INIT")
 
             with m.State("LD_SCAN"):
                 m.d.comb += self.idle.eq(1)
@@ -619,7 +627,7 @@ class Core(Elaboratable):
                     avail = uteff + 1 - top
                     with m.If((nv == 0) | (need > avail)):
                         m.d.sync += [self.xg_res.eq(1), xact.eq(0)]
-                        m.next = "INIT"
+                        m.next = AFTER_XG
                     with m.Else():
                         m.d.sync += [xF.eq(top + e17), xWR.eq(top + e17 + nv + 1),
                                      alloc.eq(top + e17 + nv + 1 + xW), xa.eq(top)]
@@ -648,7 +656,7 @@ class Core(Elaboratable):
                 with m.State("XD0"):
                     with m.If(xc >= top):
                         m.d.sync += [self.xg_res.eq(2), xact.eq(0)]
-                        m.next = "INIT"
+                        m.next = AFTER_XG
                     with m.Else():
                         m.d.comb += st_r.addr.eq(xc)
                         xgo("XD1")
@@ -673,7 +681,8 @@ class Core(Elaboratable):
                 with m.State("HS0"):
                     hm = Signal(16)
                     m.d.comb += hm.eq(hsh & emask)
-                    m.d.sync += [hid.eq(hm), ea.eq(top + (hm << 4) + hm)]
+                    m.d.sync += [hid.eq(hm), ea.eq(top + (hm << 4) + hm),
+                                 moff.eq(7 + Cat(xidx[4:6], par)), coff.eq(15 + par)]
                     m.next = "HP0"
 
                 def next_entry():
@@ -714,7 +723,7 @@ class Core(Elaboratable):
                     with m.If(xj + 1 == kk):
                         m.next = "MK0"
                 with m.State("MK0"):
-                    m.d.comb += st_r.addr.eq(ea + 7 + Cat(xidx[4:6], par))
+                    m.d.comb += st_r.addr.eq(ea + moff)
                     m.next = "MK1"
                 with m.State("MK1"):
                     m.next = "MK2"
@@ -724,17 +733,17 @@ class Core(Elaboratable):
                     with m.If((xr[:16] & bit) != 0):
                         next_clause()
                     with m.Else():
-                        xwrite(ea + 7 + Cat(xidx[4:6], par), xr[:16] | bit)
+                        xwrite(ea + moff, xr[:16] | bit)
                         m.next = "CT0"
                 with m.State("CT0"):
-                    m.d.comb += st_r.addr.eq(ea + 15 + par)
+                    m.d.comb += st_r.addr.eq(ea + coff)
                     m.next = "CT1"
                 with m.State("CT1"):
                     m.next = "CT2"
                 with m.State("CT2"):
                     cnt1 = Signal(8)
                     m.d.comb += cnt1.eq(xr[:8] + 1)
-                    xwrite(ea + 15 + par, cnt1)
+                    xwrite(ea + coff, cnt1)
                     with m.If(cnt1 == (C(1, 8) << (kk - 1)[:3])):
                         m.d.sync += retu.eq(0)
                         m.next = "ROW0"
@@ -757,17 +766,19 @@ class Core(Elaboratable):
                         m.d.comb += st_r.addr.eq(xWR)
                         m.next = "RR1"
                     with m.Else():
-                        m.d.comb += st_r.addr.eq(xWR + Array(sv)[xj][4:])
+                        m.d.comb += st_r.addr.eq(xWR + vwd)
                         m.next = "RS1"
                 with m.State("RS1"):
                     m.next = "RS2"
                 with m.State("RS2"):
-                    vj = Array(sv)[xj]
-                    xwrite(xWR + vj[4:], xr[:16] | (C(1, 16) << vj[:4]))
+                    xwrite(xWR + vwd, xr[:16] | (C(1, 16) << vbt))
                     m.d.sync += xj.eq(xj + 1)
                     m.next = "RSW"
                 with m.State("RSW"):
-                    m.next = "RS0"          # posted write of RC0/RS2 lands (RS0 may read it)
+                    # posted write of RC0/RS2 lands (RS0 may read it); var word/bit registered
+                    vj = Array(sv)[xj]
+                    m.d.sync += [vwd.eq(vj[4:]), vbt.eq(vj[:4])]
+                    m.next = "RS0"
                 with m.State("RR1"):
                     m.next = "RR2"
                 with m.State("RR2"):
@@ -841,8 +852,46 @@ class Core(Elaboratable):
                         next_clause()
                 with m.State("XGIVE"):
                     m.d.sync += [self.xg_res.eq(4), xact.eq(0)]
-                    m.next = "INIT"
+                    m.next = AFTER_XG
 
+            if self.amo is not None:
+                # AMO (ref's amo.py) computes its next store address from the word just read
+                # (combinationally). To keep that out of the store paths it runs at 1/3 rate
+                # behind registers: enabled cycle t -> address/write registered -> store at
+                # t+1 -> read data registered at t+2 -> AMO's next enabled cycle t+3 sees it.
+                amo = self.amo
+                amo_en = Signal()
+                m.submodules.amo = EnableInserter({"sync": amo_en})(amo)
+                aph = Signal(2)
+                ara, awa, awd, awe, ard = (Signal(18), Signal(18), Signal(18), Signal(),
+                                           Signal(18))
+                m.d.comb += [amo.nvars.eq(nv), amo.top.eq(top),
+                             amo.ut.eq(Mux(ut > D - 1, D - 1, ut)), amo.rd_data.eq(ard)]
+                with m.State("AMO0"):
+                    m.d.comb += [amo.start.eq(1), amo_en.eq(1)]
+                    m.d.sync += aph.eq(1)
+                    m.next = "AMO1"
+                with m.State("AMO1"):
+                    m.d.comb += amo_en.eq(aph == 0)
+                    m.d.sync += aph.eq(Mux(aph == 2, 0, aph + 1))
+                    with m.If(aph == 0):
+                        m.d.sync += [ara.eq(amo.rd_addr), awa.eq(amo.wr_addr),
+                                     awd.eq(amo.wr_data), awe.eq(amo.wr_en)]
+                    with m.Else():
+                        m.d.sync += awe.eq(0)
+                    with m.If(aph == 1):
+                        m.d.comb += st_r.addr.eq(ara)
+                        with m.If(awe):
+                            st_write(awa, awd)
+                    with m.If(aph == 2):
+                        m.d.sync += ard.eq(sd)
+                    with m.If((aph == 0) & amo.done):
+                        with m.If(amo.unsat):
+                            m.d.sync += [result.eq(2), info.eq(INFO_AMO), self.amo_res.eq(3)]
+                            m.next = "DONE"
+                        with m.Else():
+                            m.d.sync += self.amo_res.eq(2)
+                            m.next = "INIT"
             with m.State("INIT"):
                 v = i[1:VB + 1]
                 hd_write(i, NULL)

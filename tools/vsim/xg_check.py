@@ -11,11 +11,15 @@ ROOT = os.path.dirname(os.path.dirname(D))
 sys.path.insert(0, os.path.join(ROOT, "tests"))
 from xgref import xg
 from xgfuzz import gen, sat_solve
+import amofuzz
+from amomodel import amo
+from xgmodel import load_clauses, store_depth
 IMG = "ghcr.io/manhattanreasoning/mrg-sandbox@sha256:63d944155353a114e736cc6f73c03c4a6bdce96e38a29a24d24398729aa51fcd"
 RES = {"1": "disabled", "2": "continue", "3": "unsat", "4": "cap", "0": "notrun"}
 ap = argparse.ArgumentParser()
 ap.add_argument("--seeds", default="0:200")
 ap.add_argument("--public", action="store_true")
+ap.add_argument("--amo", default="0:0", help="AMO fuzz seeds A:B (tests/amofuzz.gen)")
 a = ap.parse_args()
 
 
@@ -43,6 +47,10 @@ s0, s1 = map(int, a.seeds.split(":"))
 for s in range(s0, s1):
     n, cls, _ = gen(s)
     cases[f"fz{s}"] = (n, cls, True)
+s0, s1 = map(int, a.amo.split(":"))
+for s in range(s0, s1):
+    n, cls, _ = amofuzz.gen(s)
+    cases[f"am{s}"] = (n, cls, True)
 if a.public:
     for p in sorted(glob.glob("/srv/instances/*.cnf.xz")):
         n, cls = read(p)
@@ -64,6 +72,11 @@ for line in out.splitlines():
     n, cls, fz = cases[nm]
     exp, rows = xg(n, cls)
     got = RES[h.get("xg_res", "0")]
+    # AMO runs after XG unless XG proved UNSAT (or the instance was rejected / empty)
+    st_, un_, em_ = load_clauses(n, cls)
+    amo_exp = None
+    if exp in ("continue", "disabled") and not em_:
+        amo_exp = amo(n, st_, un_, store_depth(n, len(cls), sum(map(len, cls)))).unsat
     ok = True
     if exp == "empty":
         ok = h["res"] == "UNSAT"
@@ -75,6 +88,12 @@ for line in out.splitlines():
         ok = got == exp and (exp == "disabled" or int(h["xg_rows"]) == rows)
         if got == "unsat":
             ok = ok and h["res"] == "UNSAT" and h["info"] == "16" and (not fz or not sat_solve(n, cls))
+        elif amo_exp is not None and h.get("amo_res", "0") != "0":
+            ok = ok and (h["amo_res"] == "3") == amo_exp
+            if amo_exp:
+                ok = ok and h["res"] == "UNSAT" and h["info"] == "32" and (not fz or not sat_solve(n, cls))
+            if ok and amo_exp:
+                cnt["amo_unsat"] += 1
     cnt[got] += 1
     if not ok:
         bad += 1
