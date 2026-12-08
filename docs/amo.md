@@ -36,5 +36,10 @@ QA QMAX | CLS QMAX x S. ENABLED iff nvars >= 1 and (nvars+1)*S + (nvars+1) + QMA
    (pos 0 at c+2, pos 1 at c+4, pos k>=2 at c+3+k): v joins the first class (creation order) whose member
    set M satisfies M subset ADJ[v] (word-wise CLS[c][w] & ~ADJ[v][w] == 0); else, if #classes+1
    >= |Q|: stop, continue; else open a new class {v}.
+4b. FIX B (2026-12-08): up to 8 attempts t = 0..7 of step 4 with literal index (k + t*(qi+1)) mod len(q)
+   for Q clause qi at position k, and BEST-FIT: v joins the LARGEST all-adjacent class (ties: lowest
+   index; sizes kept in SZ, QMAX scratch words after FL, enable rule + QMAX). An attempt fails when a
+   new class would make #classes >= |Q|; the next attempt starts from scratch. Total cycle cap 2^27 over
+   all attempts. Soundness unchanged (any cover order). MRB0-023 under shuffle+flips: 18/20 (A only: 1/20).
 5. Done without stopping: |Q| > #classes -> UNSAT (result 2, INFO_AMO = 32).
 Cycle cap 2^27 -> continue. ABORT resets the FSM; scratch is always re-initialised (1.).

@@ -56,7 +56,8 @@ def run(n, stored, units, D, seed=0, max_cycles=3_000_000):
                 mem[wa] = wd
             ctx.set(dut.rd_data, mem[a % len(mem)])
         out.update(en=ctx.get(dut.en), q=ctx.get(dut.q), ncls=ctx.get(dut.ncls),
-                   unsat=ctx.get(dut.unsat), cap=ctx.get(dut.capped), cycles=cyc)
+                   unsat=ctx.get(dut.unsat), cap=ctx.get(dut.capped), cycles=cyc,
+                   att=ctx.get(dut.attempts))
 
     sim = Simulator(dut)
     sim.add_clock(1e-6)
@@ -76,6 +77,8 @@ def check(n, cls, D=None, seed=0):
     exp = (g.enabled, g.q if g.enabled else 0, g.classes if g.enabled else 0, g.unsat)
     got = (bool(o['en']), o['q'], o['ncls'], bool(o['unsat']))
     assert got == exp, (got, exp, g)
+    if g.enabled and g.q >= 2:
+        assert o['att'] == g.attempts, (o['att'], g.attempts)
     return o
 
 

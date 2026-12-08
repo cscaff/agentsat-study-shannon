@@ -407,12 +407,12 @@ static int xg_run(int nunits_, const int *units_) {
 
 
 /* ---- AMO: pigeonhole counting pre-phase (docs/amo.md, golden tests/amomodel.py). UNSAT-only. */
-static int AMO = 0, s_amoen, s_amoq, s_amocls, s_amostop;
+static int s_amoatt; static int AMO = 0, s_amoen, s_amoq, s_amocls, s_amostop;
 static int amo_run(int nunits_) {
     enum { QMAX = 64 };
     long Wn = (nvars + 16) >> 4, D = (long)STORE_WORDS + 4096, ut = D - 1 - nunits_;
     long S = 1; while (S < Wn) S <<= 1;
-    long need = (long)(nvars + 1) * S + (nvars + 1) + QMAX + QMAX * S + (nvars + 1);   /* + FL */
+    long need = (long)(nvars + 1) * S + (nvars + 1) + QMAX + QMAX * S + (nvars + 1) + QMAX;   /* + FL + SZ */
     s_amoen = nvars >= 1 && need <= ut + 1 - (long)top;
     if (!s_amoen) { s_amostop = 1; return 0; }
     int nw = (nvars + 1 + 63) / 64;
@@ -443,17 +443,25 @@ static int amo_run(int nunits_) {
     s_amoq = nq; int unsat = 0;
     if (nq < 2) s_amostop = 2;
     else {
-        u64 *cls = calloc((size_t)QMAX * nw, sizeof(u64)); int ncl = 0, stop = 0;
+        u64 *cls = calloc((size_t)QMAX * nw, sizeof(u64)); int ncl = 0, sz[QMAX], done_ok = 0;
         int lmax = 0; for (int i = 0; i < nq; i++) if ((int)LEN(qa[i]) > lmax) lmax = LEN(qa[i]);
-        for (int k = 0; k < lmax && !stop; k++)          /* round-robin order (docs/amo.md) */
-          for (int i = 0; i < nq && !stop; i++) { u32 c = qa[i];
-            if (k < (int)LEN(c)) { int v = LIT(c, k) >> 1, j;
-                for (j = 0; j < ncl; j++) { int sub = 1; for (int w = 0; w < nw; w++) if (cls[(size_t)j * nw + w] & ~adj[(size_t)v * nw + w]) { sub = 0; break; } if (sub) break; }
-                if (j < ncl) cls[(size_t)j * nw + (v >> 6)] |= 1ull << (v & 63);
-                else if (ncl + 1 >= nq) { ncl++; stop = 1; }
-                else { cls[(size_t)ncl * nw + (v >> 6)] |= 1ull << (v & 63); ncl++; }
-            } }
-        s_amocls = ncl; if (stop) s_amostop = 3; else unsat = nq > ncl;
+        for (int t = 0; t < 8 && !done_ok; t++) {      /* Fix B: rotated attempts, best-fit */
+            s_amoatt = t + 1; ncl = 0; int failed = 0;
+            memset(cls, 0, (size_t)QMAX * nw * sizeof(u64));
+            for (int k = 0; k < lmax && !failed; k++)
+              for (int i = 0; i < nq && !failed; i++) { u32 c = qa[i]; int L = LEN(c);
+                if (k >= L) continue;
+                int v = LIT(c, (k + t * (i + 1)) % L) >> 1, best = -1;
+                for (int j = 0; j < ncl; j++) { int sub = 1;
+                    for (int w = 0; w < nw; w++) if (cls[(size_t)j * nw + w] & ~adj[(size_t)v * nw + w]) { sub = 0; break; }
+                    if (sub && (best < 0 || sz[j] > sz[best])) best = j; }
+                if (best >= 0) { cls[(size_t)best * nw + (v >> 6)] |= 1ull << (v & 63); sz[best]++; }
+                else if (ncl + 1 >= nq) failed = 1;
+                else { cls[(size_t)ncl * nw + (v >> 6)] |= 1ull << (v & 63); sz[ncl] = 1; ncl++; }
+              }
+            if (!failed) done_ok = 1; else ncl++;
+        }
+        s_amocls = ncl; if (!done_ok) s_amostop = 3; else unsat = 1;
         free(cls);
     }
     free(adj); free(gid); free(fl);
@@ -696,7 +704,7 @@ check:
 done:
     cyc = cost();
     if (EOS) printf("eo_en=%d eo_rows=%d ", s_eoen, s_eorows);
-    if (AMO) printf("amo_en=%d amo_q=%d amo_cls=%d amo_stop=%d ", s_amoen, s_amoq, s_amocls, s_amostop);
+    if (AMO) printf("amo_en=%d amo_q=%d amo_cls=%d amo_stop=%d amo_att=%d ", s_amoen, s_amoq, s_amocls, s_amostop, s_amoatt);
     if (XG) printf("xg_en=%d xg_cyc=%llu xg_rows=%llu xg_piv=%llu xg_ent=%llu xg_probes=%llu xg_stop=%d ", s_xgen, (unsigned long long)s_xgcyc, (unsigned long long)(s_xgen ? s_xgrows2 + nunits_out : 0), (unsigned long long)s_xgpiv, (unsigned long long)s_xgent, (unsigned long long)s_xgprobes, s_xgstop);
     printf("res=%s info=%d conflicts=%llu decisions=%llu props=%llu visits=%llu scans=%llu moves=%llu "
            "sls_flips=%llu restarts=%llu emerg=%llu reduces=%llu learnlits=%llu top=%u est_cycles=%llu est_s50=%.3f\n",

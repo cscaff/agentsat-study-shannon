@@ -7,6 +7,7 @@ xgmodel.load_clauses returns. D: physical store depth (xgmodel.store_depth).
 from dataclasses import dataclass
 
 QMAX = 64
+ATTEMPTS = 8
 
 
 @dataclass
@@ -15,7 +16,8 @@ class AMOResult:
     q: int = 0            # |Q|
     classes: int = 0      # AMO classes opened (at the end or when stopped)
     unsat: bool = False
-    stop: str = ""        # "", "disabled", "small" (|Q| < 2), "cover" (classes reached |Q|)
+    stop: str = ""        # "", "disabled", "small" (|Q| < 2), "cover" (every attempt reached |Q|)
+    attempts: int = 0     # cover attempts used
 
 
 def amo_need(nvars, top):
@@ -24,7 +26,7 @@ def amo_need(nvars, top):
     S = 1
     while S < Wn:
         S <<= 1
-    return (nvars + 1) * S + (nvars + 1) + QMAX + QMAX * S + (nvars + 1)   # ... + FL
+    return (nvars + 1) * S + (nvars + 1) + QMAX + QMAX * S + (nvars + 1) + QMAX   # ... + FL + SZ
 
 
 def flips(nvars, stored):
@@ -84,22 +86,38 @@ def amo(nvars, stored, units, D):
     if len(Q) < 2:
         R.stop = "small"
         return R
-    # D: greedy clique cover of vars(Q) in ROUND-ROBIN order: literal position k = 0, 1, ...
-    # (k < max clause length in Q), for each Q clause in Q order with len > k
-    classes = []
-    order = [vs[k] for k in range(max(len(x) for x in Q)) for vs in Q if k < len(vs)]
-    for v in order:
-        if True:
-            for cl in classes:
-                if cl <= adj[v]:
-                    cl.add(v)
+    # D (Fix B): up to ATTEMPTS greedy clique covers. Attempt t visits literal position k = 0..Lmax-1,
+    # and for each Q clause q (index qi, in Q order) with len(q) > k the literal at index
+    # (k + t*(qi+1)) mod len(q). BEST-FIT: v joins the largest class (ties: lowest index) whose
+    # members are all adjacent to v; if none, a new class, unless #classes+1 >= |Q| (attempt fails).
+    # UNSAT as soon as an attempt finishes (then #classes < |Q|).
+    lmax = max(len(x) for x in Q)
+    for t in range(ATTEMPTS):
+        R.attempts = t + 1
+        classes = []
+        failed = False
+        for k in range(lmax):
+            for qi, vs in enumerate(Q):
+                if k >= len(vs):
+                    continue
+                v = vs[(k + t * (qi + 1)) % len(vs)]
+                best = None
+                for cl in classes:
+                    if cl <= adj[v] and (best is None or len(cl) > len(best)):
+                        best = cl
+                if best is not None:
+                    best.add(v)
+                elif len(classes) + 1 >= len(Q):
+                    failed = True
                     break
-            else:
-                if len(classes) + 1 >= len(Q):
-                    R.classes = len(classes) + 1
-                    R.stop = "cover"
-                    return R
-                classes.append({v})
-    R.classes = len(classes)
-    R.unsat = len(Q) > len(classes)
+                else:
+                    classes.append({v})
+            if failed:
+                break
+        if not failed:
+            R.classes = len(classes)
+            R.unsat = True
+            return R
+        R.classes = len(classes) + 1
+    R.stop = "cover"
     return R

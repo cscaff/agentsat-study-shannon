@@ -32,6 +32,7 @@ class AMO(Elaboratable):
         self.q = Signal(range(QMAX + 1))
         self.ncls = Signal(range(QMAX + 1))
         self.capped = Signal()
+        self.attempts = Signal(4)
 
     def elaborate(self, platform):
         m = Module()
@@ -42,7 +43,7 @@ class AMO(Elaboratable):
         ut = Signal(18)
         Wn = Signal(8)
         sh = Signal(3)
-        A0, G0, QA0, K0, FL0, END = (Signal(19, name=n_) for n_ in ("A0", "G0", "QA0", "K0", "FL0", "END"))
+        A0, G0, QA0, K0, FL0, SZ0, END = (Signal(19, name=n_) for n_ in ("A0", "G0", "QA0", "K0", "FL0", "SZ0", "END"))
         p = Signal(18)
         c = Signal(18)
         L = Signal(12)
@@ -64,6 +65,12 @@ class AMO(Elaboratable):
         qi = Signal(range(QMAX + 1))
         cyc = Signal(28)
         lmax = Signal(12)
+        t = Signal(4)
+        off = Signal(12)
+        r = Signal(13)
+        best = Signal(range(QMAX + 1))
+        bestsz = Signal(12)
+        hasbest = Signal()
         run = Signal()
 
         rd = self.rd_data
@@ -135,7 +142,10 @@ class AMO(Elaboratable):
                 m.d.sync += FL0.eq(K0 + (C(QMAX, 8) << sh))
                 m.next = "CFG4B"
             with m.State("CFG4B"):
-                m.d.sync += END.eq(FL0 + nv + 1)
+                m.d.sync += SZ0.eq(FL0 + nv + 1)
+                m.next = "CFG4C"
+            with m.State("CFG4C"):
+                m.d.sync += END.eq(SZ0 + QMAX)
                 m.next = "CFG5"
             with m.State("CFG5"):
                 with m.If((nv == 0) | (END > ut + 1)):
@@ -329,22 +339,27 @@ class AMO(Elaboratable):
                     m.d.sync += k.eq(k + 1)
                     go("C_G")
 
-            # 4. greedy clique cover, round-robin order: position k = 0..lmax-1, Q clauses in order
+            # 4. (Fix B) up to 8 cover attempts; attempt t, position k, clause qi: literal index
+            #    (k + t*(qi+1)) mod len; best-fit = largest all-adjacent class (ties: lowest j);
+            #    class sizes in SZ. An attempt fails when a new class would reach |Q|.
             with m.State("D0"):
                 with m.If(nq < 2):
                     m.d.sync += run.eq(0)
                     m.next = "DONE"
                 with m.Else():
-                    m.d.sync += [ncl.eq(0), qi.eq(0), k.eq(0)]
-                    go("D_Q")
+                    m.d.sync += t.eq(0)
+                    go("D_ATT")
+            with m.State("D_ATT"):
+                m.d.sync += [ncl.eq(0), qi.eq(0), k.eq(0), off.eq(t), self.attempts.eq(t + 1)]
+                go("D_Q")
             with m.State("D_Q"):
                 read(QA0 + qi)
                 with m.If(qi == nq):
                     with m.If(k + 1 >= lmax):
-                        m.d.sync += [self.unsat.eq(nq > ncl), run.eq(0)]
+                        m.d.sync += [self.unsat.eq(1), run.eq(0)]
                         m.next = "DONE"
                     with m.Else():
-                        m.d.sync += [qi.eq(0), k.eq(k + 1)]
+                        m.d.sync += [qi.eq(0), k.eq(k + 1), off.eq(t)]
                         go("D_Q")
                 with m.Else():
                     go("D_Q2")
@@ -355,22 +370,36 @@ class AMO(Elaboratable):
             with m.State("D_Q3"):
                 m.d.sync += L.eq(rd[:12])
                 with m.If(k < rd[:12]):
-                    go("D_V")
+                    m.d.sync += r.eq(k + off)
+                    go("D_MOD")
                 with m.Else():
-                    m.d.sync += qi.eq(qi + 1)
+                    m.d.sync += [qi.eq(qi + 1), off.eq(off + t)]
                     go("D_Q")
+            with m.State("D_MOD"):
+                with m.If(r >= L):
+                    m.d.sync += r.eq(r - L)
+                    go("D_MOD")
+                with m.Else():
+                    go("D_V")
             with m.State("D_V"):
-                read(pos(k))
+                read(pos(r))
                 go("D_V2")
             with m.State("D_V2"):
-                m.d.sync += [v.eq(rvar), j.eq(0)]
+                m.d.sync += [v.eq(rvar), j.eq(0), hasbest.eq(0)]
                 go("D_J")
             with m.State("D_J"):
                 m.d.sync += w.eq(0)
                 with m.If(j == ncl):
-                    with m.If(ncl + 1 >= nq):
-                        m.d.sync += [ncl.eq(ncl + 1), run.eq(0)]
-                        m.next = "DONE"
+                    with m.If(hasbest):
+                        m.d.sync += ra.eq(K0 + (best << sh) + v[4:])
+                        go("D_SR")
+                    with m.Elif(ncl + 1 >= nq):
+                        with m.If(t == 7):
+                            m.d.sync += [ncl.eq(ncl + 1), run.eq(0)]
+                            m.next = "DONE"
+                        with m.Else():
+                            m.d.sync += t.eq(t + 1)
+                            go("D_ATT")
                     with m.Else():
                         go("D_N")
                 with m.Else():
@@ -387,24 +416,38 @@ class AMO(Elaboratable):
                     m.d.sync += j.eq(j + 1)
                     go("D_J")
                 with m.Elif(w + 1 == Wn):
-                    m.d.sync += ra.eq(K0 + (j << sh) + v[4:])
-                    go("D_SR")
+                    read(SZ0 + j)
+                    go("D_SZ")
                 with m.Else():
                     m.d.sync += w.eq(w + 1)
                     go("D_M")
+            with m.State("D_SZ"):
+                with m.If(~hasbest | (rd[:12] > bestsz)):
+                    m.d.sync += [best.eq(j), bestsz.eq(rd[:12]), hasbest.eq(1)]
+                m.d.sync += j.eq(j + 1)
+                go("D_J")
             with m.State("D_SR"):
                 read(ra)
                 go("D_S")
             with m.State("D_S"):
                 write(ra, rd[:16] | bit(v))
+                go("D_SZR")
+            with m.State("D_SZR"):
+                read(SZ0 + best)
+                go("D_SZW")
+            with m.State("D_SZW"):
+                write(SZ0 + best, rd[:12] + 1)
                 go("D_NEXT")
             with m.State("D_N"):
                 write(K0 + (ncl << sh) + w, Mux(w == v[4:], bit(v), 0))
                 m.d.sync += w.eq(w + 1)
                 with m.If(w + 1 == Wn):
-                    m.d.sync += ncl.eq(ncl + 1)
-                    go("D_NEXT")
+                    go("D_NSZ")
+            with m.State("D_NSZ"):
+                write(SZ0 + ncl, 1)
+                m.d.sync += ncl.eq(ncl + 1)
+                go("D_NEXT")
             with m.State("D_NEXT"):
-                m.d.sync += qi.eq(qi + 1)
+                m.d.sync += [qi.eq(qi + 1), off.eq(off + t)]
                 go("D_Q")
         return m
