@@ -31,3 +31,11 @@ Format: time (UTC) | tag | commit | what changed | result
   in < 2 ms. PnR Fmax 71.4 (board build) at 62.5 MHz. Area ~+2.4K LUT4, +440 FF, BRAM unchanged.
 - Expected: 26 solved (19 + 7), PAR-2 ~258, share ~0.144, score ~295 (vs 338.43).
 - Result (08:01 UTC Dec 8): entry 36 done: score 295.039, PAR-2 257.859, 26 solved, share 0.144189, 63.0 MHz, wrong_unsat 0. Rank 1 (Turing 331.121, Lovelace 343.459). Matches the prediction.
+
+## submission-11 — 2026-12-08 08:47 UTC — f7902b6
+- What: submission-10 (XG) + AMO counting pre-phase after XG (ref's amo.py, docs/amo.md), UNSAT only (INFO 32), runs at 1/3 rate.
+- Verification: Verilator == xgref/amomodel on xgfuzz 0:3000 + amofuzz 0:3000 + public, every fuzz UNSAT confirmed by minisat;
+  compare.py all 70 MATCH (AMO UNSAT exactly 068/074/076/7aaf); full pytest 269 passed / 1 skipped;
+  board 28 instances x2 56/56, 0 wrong, every repeat identical, AMO UNSATs in 4-19 ms. PnR Fmax 67.2 (board build 68.25) at 62.5 MHz.
+- Expected: 30 solved, PAR-2 ~235, share ~0.15, score ~270 (vs 295.039).
+- Result: (pending)
