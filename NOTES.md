@@ -324,6 +324,24 @@ Other families: 023/169 (exactly-one groups, Q = cover), 106 (overlapping ALOs),
 - 155/156 = van der Waerden W(4,7) n=109/110, 206 = W(4,8) n=145, 207/208 = W(3,13) n=160/161
   (AP clause counts match exactly): no cheap certificate. 172-177/994783, 159, 040, 027: nothing found.
 
+## Final-round analysis (ref, 2026-12-08 afternoon) — bench/xor/amolit.py, eolit.py
+(1) Rejects/skips of entry 38: skipped = over declared max_vars 2047: 129 (2365), 171 (2520),
+  131 (16278 declared, only 626 vars used); rejected = load over store limit (NL+3NC > 52224):
+  159 (74K words), 160 (52.8K), 169 (52.5K), 207 (55.3K), 208 (56.0K). Minimum changes: slack 0
+  admits 160/169 (but <1K learning room), var renaming admits 131, VB=12 admits 129/171 (+14 BRAM).
+  C model at ~1100 s board: 131 (renamed), 160, 169 (slack 0) all UNKNOWN; 129/171 UNKNOWN (earlier);
+  207/208 = vdW W(3,13), 159 huge. => no change; none would be solved.
+(2) Timeouts at 1000 s: only MRB0-151 (~570 s board) and MRB1-5457c (~880 s) finish (C model x0.55,
+  calibrated on entry 38: ratio 0.52-0.64). No knob helps (earlier Luby/store/heuristic studies).
+(3) RISK: /rules says the held-out set is SCRAMBLED. XG is invariant. AMO/EO are not:
+  - polarity flips (if the scrambler flips signs): current AMO/EO prove 0/20 scrambles of
+    068/074/076/7aaf/023/106. Fix = polarity normalisation (flip[v] = sign of v's last occurrence in a
+    clause of len >= 3, apply lit ^ flip[var] everywhere; a consistent renaming, so sound):
+    068 20/20, 074 16/20, 076 20/20, 7aaf 20/20, 106 20/20, 023 1/20.
+  - clause/literal shuffling alone: AMO 023 3/20, 074 18/20, others 20/20 (cover order is fragile on the
+    k-clique family); best-fit cover + 8 rotated retries: 023 17/20.
+  Literal-level AMO/EO prototypes (amolit/eolit): fuzz with polarity flips 6000/8000 seeds, 0 false UNSAT.
+
 ## Team (session started 2026-12-05 03:30)
 - lead (me): coordination, submissions, LOG.md, NOTES.md.
 - `ref`: chip_share formula from site data; store size / max_vars / v2 CDCL (-M,-G) vs score sweep (C model).
