@@ -11,7 +11,8 @@ ROOT = os.path.dirname(os.path.dirname(D))
 sys.path.insert(0, os.path.join(ROOT, "tests"))
 from xgref import xg
 from xgfuzz import gen, sat_solve
-import amofuzz
+import amofuzz, eofuzz
+from eomodel import eo_stage
 from amomodel import amo
 from xgmodel import load_clauses, store_depth
 IMG = "ghcr.io/manhattanreasoning/mrg-sandbox@sha256:63d944155353a114e736cc6f73c03c4a6bdce96e38a29a24d24398729aa51fcd"
@@ -20,6 +21,7 @@ ap = argparse.ArgumentParser()
 ap.add_argument("--seeds", default="0:200")
 ap.add_argument("--public", action="store_true")
 ap.add_argument("--amo", default="0:0", help="AMO fuzz seeds A:B (tests/amofuzz.gen)")
+ap.add_argument("--eo", default="0:0", help="EO fuzz seeds A:B (tests/eofuzz.gen)")
 a = ap.parse_args()
 
 
@@ -51,6 +53,10 @@ s0, s1 = map(int, a.amo.split(":"))
 for s in range(s0, s1):
     n, cls, _ = amofuzz.gen(s)
     cases[f"am{s}"] = (n, cls, True)
+s0, s1 = map(int, a.eo.split(":"))
+for s in range(s0, s1):
+    n, cls, _ = eofuzz.gen(s)
+    cases[f"eo{s}"] = (n, cls, True)
 if a.public:
     for p in sorted(glob.glob("/srv/instances/*.cnf.xz")):
         n, cls = read(p)
@@ -76,7 +82,9 @@ for line in out.splitlines():
     st_, un_, em_ = load_clauses(n, cls)
     amo_exp = None
     if exp in ("continue", "disabled") and not em_:
-        amo_exp = amo(n, st_, un_, store_depth(n, len(cls), sum(map(len, cls)))).unsat
+        D_ = store_depth(n, len(cls), sum(map(len, cls)))
+        amo_exp = amo(n, st_, un_, D_).unsat
+        eo_exp = None if amo_exp else eo_stage(n, st_, un_, D_)[2]
     ok = True
     if exp == "empty":
         ok = h["res"] == "UNSAT"
@@ -94,6 +102,11 @@ for line in out.splitlines():
                 ok = ok and h["res"] == "UNSAT" and h["info"] == "32" and (not fz or not sat_solve(n, cls))
             if ok and amo_exp:
                 cnt["amo_unsat"] += 1
+            if not amo_exp and h.get("eo_res", "0") != "0":
+                ok = ok and (h["eo_res"] == "3") == eo_exp
+                if eo_exp:
+                    ok = ok and h["res"] == "UNSAT" and h["info"] == "64" and (not fz or not sat_solve(n, cls))
+                    cnt["eo_unsat"] += ok
     cnt[got] += 1
     if not ok:
         bad += 1

@@ -24,3 +24,4 @@ username:
     - store.py
     - sls.py
     - amo.py
+    - eo.py
