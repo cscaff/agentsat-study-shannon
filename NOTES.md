@@ -451,3 +451,7 @@ Order: (1) submit CDCL+SLS once verified; (2) store 56K (STORE_WORDS 53248) + VA
 - submission-14 = 117c1ae (design 02445ce: XG + scramble-robust AMO (Fix A+B) + EO (Fix A)). Board-verified, reviewed by hw and lead.
 - Plan: this is the final design unless entry 41 shows a regression or wrong answer. No area trim (~0.7 score, not worth the risk).
 - Teammates asked to finalise their NOTES and shut down. If entry 41 is bad, fall back to 4d83827 (submission-13 design, scored 259.743).
+
+## STATUS 2026-12-08 18:35 UTC (lead) — submission-14 confirmed as final
+- Entry 42 (submission-14, 117c1ae): 260.289, 32 solved, 0 wrong. This is the final design (scramble-robust); no further design changes.
+- Leaderboard (alpha): Shannon 259.743 rank 1, Lovelace 300.528 (improving fast), Turing 331.121.

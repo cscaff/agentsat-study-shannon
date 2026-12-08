@@ -64,4 +64,5 @@ Format: time (UTC) | tag | commit | what changed | result
   board 30 instances x2 60/60, 0 wrong; PnR board build 69.4 MHz; pytest 345/1 skipped; sourcefiles gate OK;
   lead read the amo.py UNSAT/attempt/cap paths (UNSAT only after a full cover with < |Q| classes; failure/cap -> DONE with unsat=0).
 - Expected: public unchanged at 32 solved; share +~0.006 -> score ~261. Value is held-out robustness.
-- Result: (pending)
+- Result (18:35 UTC Dec 8): entry 42 done: score 260.289, PAR-2 223.575, 32 solved, share 0.164215, 63.0 MHz, wrong_unsat 0.
+  As expected (+0.55 vs entry 40 from area). Leaderboard: Shannon 259.743 (entry 40) rank 1, Lovelace 300.528, Turing 331.121.
