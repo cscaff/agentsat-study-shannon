@@ -422,3 +422,10 @@ Order: (1) submit CDCL+SLS once verified; (2) store 56K (STORE_WORDS 53248) + VA
 - submission-12 (e6f790a = f7902b6 design, XG + AMO) = entry 38: score 271.192, 30 solved, share 0.154, RANK 1.
 - Next: submission-13 = a928af6 (817656d design: XG + RR-AMO + EO; ref review GO, board 60/60), tag at 13:13 UTC.
   Expected 32 solved (+023, +106), PAR-2 ~224, share ~0.16, score ~260.
+
+## LEAD DECISION 2026-12-08 ~14:00 UTC — polarity normalisation for AMO/EO (Fix A)
+- ref: the held-out set is scrambled (rules). With polarity flips, the current AMO/EO prove 0/20 scrambles of the 6 public AMO/EO instances.
+- Fix A: flip[v] from the sign of v's last occurrence in a clause of len >= 3, applied to every literal read (a consistent renaming, so sound).
+  It recovers 068/076/7aaf/106 20/20 and 074 16/20; 023 stays 1/20 (needs Fix B, a robust cover order; deferred).
+- ref implements (golden, C, RTL, fuzz with flips); hw vsim/board. Target board-verified ~20:00, cut-off Dec 9 04:00.
+- Rejects/skips and the 1000 s timeouts: no change (see ref's "Final-round analysis").
