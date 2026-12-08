@@ -433,3 +433,8 @@ Order: (1) submit CDCL+SLS once verified; (2) store 56K (STORE_WORDS 53248) + VA
 ## STATUS 2026-12-08 15:10 UTC (lead)
 - submission-13 (4d83827 = 817656d design: XG + RR-AMO + EO) = entry 40: score 259.743, 32 solved, share 0.162, RANK 1 (Lovelace 325.2).
 - Next: submission-14 = Fix A + B (02445ce, scramble-robust AMO/EO) once hw has board-verified it; slot from 16:15 UTC.
+
+## STATUS 2026-12-08 16:16 UTC (lead) — FINAL DESIGN CANDIDATE
+- submission-14 = 117c1ae (design 02445ce: XG + scramble-robust AMO (Fix A+B) + EO (Fix A)). Board-verified, reviewed by hw and lead.
+- Plan: this is the final design unless entry 41 shows a regression or wrong answer. No area trim (~0.7 score, not worth the risk).
+- Teammates asked to finalise their NOTES and shut down. If entry 41 is bad, fall back to 4d83827 (submission-13 design, scored 259.743).
