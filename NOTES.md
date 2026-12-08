@@ -168,6 +168,18 @@ main hardware debugging tool.
   2Kx18 pairs per bank via per-pair port overrides (store.py n_ovr); VAR/OVAR separate. 78 user
   DP16KD (-14), LUT4 +143, FF -200. Fmax seeds 1-4: 67.3/64.8/64.1/68.9. SLS cycles unchanged.
   Board: 0 wrong; alt-mode CDCL: 062 0.32 s, 083 0.13 s, e234 24 s, 009 solved 30.7 s.
+- XG HW (0e9ef07..ce48e7a, docs/xor.md): Core states XG0..XGIVE between START and INIT, scratch =
+  store [top, ut]. Contract = tests/xgref.py (ref's C model -J follows it): units are rows; clauses
+  2<=k<=7 grouped by sorted var tuple, per-parity pattern masks; table E = pow2 > ncand (never full),
+  17 words/entry; Gauss rows 16-bit words (bit0 = rhs), fixed pivot flags F[h] = row address. Enabled
+  iff 17E + (nv+2)W + nv+1 <= ut+1-top (else 'disabled'; most big non-XOR instances). Cap 2^27 cycles
+  (give up). UNSAT -> RESULT 2, INFO 16. Debug: core.xg_res (1 disabled, 2 continue, 3 unsat, 4 cap),
+  xg_rows, xg_cycles; Vtop prints xg_res/xg_rows/xg_cyc. Checks: tests/test_xg_hw.py (pysim fuzz vs
+  xgref + minisat), tools/vsim/xg_check.py (ref's xgfuzz + public vs xgref + minisat), compare.py
+  verifies XG UNSATs vs xgref. Public: 001/017/018/084/088/089/090 UNSAT in 17-95K cycles (<1.6 ms).
+  Timing: all XG writes via one posted port, RMW uses latched read data; alt/LIM/D registered and the
+  load waits for them (load_ready). Cost (synth): about +2.4K LUT4, +370 CCU2C, +440 FF.
+  CDCL-won cycle counts = previous + XG cycles (CDCL starts after XG); SLS cycles unchanged.
 - Board: tools/board_run.py (BR_REPEAT=2 checks reproducibility; INFO column 8 = SLS answered).
   83e9934: 20/20 correct. 5db8dcc (SLS, 50 MHz): 20 instances x2, 0 wrong, repeats within 3 cycles
   (SoC counter stop delay), board cycles = Verilator cycles.
