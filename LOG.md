@@ -47,3 +47,11 @@ Format: time (UTC) | tag | commit | what changed | result
 - Verification: elaborated Entry from an empty dir with only the listed sourcefiles (OK; without amo.py reproduces the site error). Design checks as submission-11.
 - Expected: as submission-11: 30 solved, score ~270.
 - Result (12:15 UTC Dec 8): entry 38 done: score 271.192, PAR-2 235.003, 30 solved (17 SAT, 13 UNSAT), share 0.153993, 63.0 MHz, wrong_unsat 0. Rank 1 (Turing 331.121). Outcomes: 32 timeout, 5 rejected (size), 3 skipped.
+
+## submission-13 — 2026-12-08 13:14 UTC — 4d83827 (design == 817656d)
+- What: XG + round-robin AMO (+MRB0-023) + EO exactly-one parity stage (+MRB0-106, INFO 64), all UNSAT-only pre-phases before CDCL/SLS.
+- Verification: Verilator == golden models (eofuzz 0:4000, amofuzz 0:4000/1000, xgfuzz 0:1000/500, public), minisat on every fuzz UNSAT;
+  compare.py all 70 MATCH; pytest 345 passed / 1 skipped; board 30 instances x2 60/60, 0 wrong (106 in 5.2 ms, 023 in 3.1 ms);
+  PnR Fmax 69.6 at 62.5 MHz; ref's independent diff review GO; sourcefiles-only elaboration OK.
+- Expected: 32 solved, PAR-2 ~224, share ~0.16, score ~260 (vs 271.192).
+- Result: (pending)
