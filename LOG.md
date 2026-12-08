@@ -38,4 +38,12 @@ Format: time (UTC) | tag | commit | what changed | result
   compare.py all 70 MATCH (AMO UNSAT exactly 068/074/076/7aaf); full pytest 269 passed / 1 skipped;
   board 28 instances x2 56/56, 0 wrong, every repeat identical, AMO UNSATs in 4-19 ms. PnR Fmax 67.2 (board build 68.25) at 62.5 MHz.
 - Expected: 30 solved, PAR-2 ~235, share ~0.15, score ~270 (vs 295.039).
+- Result: entry 37 REJECTED at build (does not count against the daily limit): `ModuleNotFoundError: No module named 'amo'`.
+  Cause: info.yaml sourcefiles did not list amo.py; the site builds from the listed files only, while our vsim/PnR/board flows use the whole repo.
+  Process fix: new gate, elaborate Entry from a directory with only the info.yaml sourcefiles before every tag.
+
+## submission-12 — 2026-12-08 10:12 UTC — e6f790a (branch sub11-fix)
+- What: identical design to submission-11 (f7902b6); info.yaml sourcefiles + amo.py; description now mentions the UNSAT pre-phases.
+- Verification: elaborated Entry from an empty dir with only the listed sourcefiles (OK; without amo.py reproduces the site error). Design checks as submission-11.
+- Expected: as submission-11: 30 solved, score ~270.
 - Result: (pending)
