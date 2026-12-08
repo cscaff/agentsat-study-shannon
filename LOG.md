@@ -55,3 +55,13 @@ Format: time (UTC) | tag | commit | what changed | result
   PnR Fmax 69.6 at 62.5 MHz; ref's independent diff review GO; sourcefiles-only elaboration OK.
 - Expected: 32 solved, PAR-2 ~224, share ~0.16, score ~260 (vs 271.192).
 - Result (15:10 UTC Dec 8): entry 40 done: score 259.743, PAR-2 223.574, 32 solved, share 0.161773, wrong_unsat 0. Rank 1 (Lovelace 325.163, Turing 331.121).
+
+## submission-14 — 2026-12-08 ~16:16 UTC — design == 02445ce
+- What: submission-13 + scramble robustness for AMO/EO: Fix A polarity normalisation (AMO+EO), Fix B AMO best-fit cover with up to 8 rotated attempts.
+  Motivation: the held-out set is scrambled; with polarity flips the old AMO/EO proved 0/20 scrambles.
+- Verification: Verilator == golden (xgfuzz 0:500, amofuzz 0:4000, eofuzz 0:4000 incl. flipped kinds; ref 24k+12k fuzz with minisat);
+  compare.py all 70 MATCH; scrambled+flipped 2x each of 023/068/074/076/7aaf/106: 12/12 UNSAT in vsim AND on the board;
+  board 30 instances x2 60/60, 0 wrong; PnR board build 69.4 MHz; pytest 345/1 skipped; sourcefiles gate OK;
+  lead read the amo.py UNSAT/attempt/cap paths (UNSAT only after a full cover with < |Q| classes; failure/cap -> DONE with unsat=0).
+- Expected: public unchanged at 32 solved; share +~0.006 -> score ~261. Value is held-out robustness.
+- Result: (pending)
