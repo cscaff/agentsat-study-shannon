@@ -186,6 +186,12 @@ main hardware debugging tool.
   registered address/write/read-data. Public AMO UNSAT 068/074/076/7aaf (4-19 ms). PnR 67.2,
   board 68.25 MHz; board 28x2 clean. xg_check.py --amo A:B adds amofuzz cases; compare.py checks
   AMO UNSATs vs amomodel.
+- EO (817656d): ref's eo.py after AMO, INFO 64, debug core.eo_res; AMO and EO share the 1/3-rate
+  pre_stage() wrapper in solver.py. MRB0-106 EO-UNSAT (326K cycles, 5 ms). PnR seed 1 69.6 MHz.
+  Board 30x2: 60/60, 0 wrong (106, 023, 068/074/076/7aaf, the 7 XG; CDCL/SLS as before + pre-phase
+  cycles). xg_check.py --eo A:B adds eofuzz; compare.py checks EO UNSATs vs eomodel.
+  REMEMBER: every new .py the design imports must be listed in info.yaml sourcefiles (sub-11 was
+  rejected for amo.py); check by elaborating Entry from a dir holding only the listed files.
 - Board: tools/board_run.py (BR_REPEAT=2 checks reproducibility; INFO column 8 = SLS answered).
   83e9934: 20/20 correct. 5db8dcc (SLS, 50 MHz): 20 instances x2, 0 wrong, repeats within 3 cycles
   (SoC counter stop delay), board cycles = Verilator cycles.
