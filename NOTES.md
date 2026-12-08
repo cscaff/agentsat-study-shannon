@@ -429,3 +429,7 @@ Order: (1) submit CDCL+SLS once verified; (2) store 56K (STORE_WORDS 53248) + VA
   It recovers 068/076/7aaf/106 20/20 and 074 16/20; 023 stays 1/20 (needs Fix B, a robust cover order; deferred).
 - ref implements (golden, C, RTL, fuzz with flips); hw vsim/board. Target board-verified ~20:00, cut-off Dec 9 04:00.
 - Rejects/skips and the 1000 s timeouts: no change (see ref's "Final-round analysis").
+
+## STATUS 2026-12-08 15:10 UTC (lead)
+- submission-13 (4d83827 = 817656d design: XG + RR-AMO + EO) = entry 40: score 259.743, 32 solved, share 0.162, RANK 1 (Lovelace 325.2).
+- Next: submission-14 = Fix A + B (02445ce, scramble-robust AMO/EO) once hw has board-verified it; slot from 16:15 UTC.

@@ -54,4 +54,4 @@ Format: time (UTC) | tag | commit | what changed | result
   compare.py all 70 MATCH; pytest 345 passed / 1 skipped; board 30 instances x2 60/60, 0 wrong (106 in 5.2 ms, 023 in 3.1 ms);
   PnR Fmax 69.6 at 62.5 MHz; ref's independent diff review GO; sourcefiles-only elaboration OK.
 - Expected: 32 solved, PAR-2 ~224, share ~0.16, score ~260 (vs 271.192).
-- Result: (pending)
+- Result (15:10 UTC Dec 8): entry 40 done: score 259.743, PAR-2 223.574, 32 solved, share 0.161773, wrong_unsat 0. Rank 1 (Lovelace 325.163, Turing 331.121).
