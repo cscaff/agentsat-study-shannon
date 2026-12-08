@@ -22,3 +22,12 @@ Format: time (UTC) | tag | commit | what changed | result
 
 2026-12-06 00:42 | submission-8 | 59f3b0a | c3d63b7 with rlimit/lsr back to 32 bits (fixes late-run drift); board: e234/049/009 cycle counts identical to f305283; no DSP | entry 24 pending | entry 24: done, score 350.634 (rank 3), 18 solved, PAR-2 304.02, share 0.1533, 0 wrong; 3 skipped (over declared capacity, as before).
 2026-12-06 03:43 | submission-9 | 837098b | 34795ae (SLS memories in top 16 store BRAMs when instance fits SLS; CDCL then -S 36864; -14 BRAM) + saved phase bit in vinfo (-1 BRAM); pytest 112, vsim 70/70, board 20x2 0 wrong, long-run cycle counts identical to 34795ae; 1000 s counter audit clean (ref) | entry 25: done, score 338.43 RANK 1, 19 solved (009 gained, 30.7 s; 059 kept at 165.9 s), PAR-2 297.86, share 0.1362, 0 wrong, 3 skipped (capacity).
+
+## submission-10 — 2026-12-08 05:45 UTC — ce48e7a
+- What: XG pre-phase. XOR detection (hash grouping by sorted var set, per-parity pattern masks) + GF(2) Gauss after load,
+  before CDCL/SLS. UNSAT only (INFO 16); otherwise CDCL/SLS run unchanged. docs/xor.md, tests/xgref.py.
+- Verification: Verilator == xgref on xgfuzz seeds 0:10000 + all 70 public (~6800 fuzz UNSATs, all confirmed by minisat);
+  compare.py all 70 MATCH (CDCL counts unchanged); board 24 instances x2 48/48, 0 wrong; XG UNSAT 001/017/018/084/088/089/090
+  in < 2 ms. PnR Fmax 71.4 (board build) at 62.5 MHz. Area ~+2.4K LUT4, +440 FF, BRAM unchanged.
+- Expected: 26 solved (19 + 7), PAR-2 ~258, share ~0.144, score ~295 (vs 338.43).
+- Result: (pending)
