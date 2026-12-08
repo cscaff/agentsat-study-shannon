@@ -308,6 +308,16 @@ instance is affected. Fuzz (3000 random colouring+noise, renamed/shuffled): 70 U
 Other families: 023/169 (exactly-one groups, Q = cover), 106 (overlapping ALOs), 155/156/206-208
 (k=2 equivalences + long clauses), 172-177 (3-SAT, no structure), 159 (long clauses): nothing cheap.
 
+## Next-family study (ref, 2026-12-08) — analysis only (bench/xor/cover_orders.py)
+- AMO cover in ROUND-ROBIN order (k-th literal of each Q clause in turn) instead of clause order:
+  also proves MRB0-023 (Q 10 > 9 classes: 10-clique in an 18-vertex graph whose complement is a
+  perfect matching) and keeps 068/074/076/7aaf. Sound (order-free argument); tiny RTL change.
+  MRB0-169 is the same family (Q 14 > 12 with RR) but AMO is disabled there (no scratch).
+- Exactly-one groups (positive clause whose vars are pairwise negbin) imply XOR(vars) = 1; adding
+  them as Gauss rows proves MRB0-106 (perfect matching of K21, odd) - needs ADJ in XG: medium.
+- 155/156 = van der Waerden W(4,7) n=109/110, 206 = W(4,8) n=145, 207/208 = W(3,13) n=160/161
+  (AP clause counts match exactly): no cheap certificate. 172-177/994783, 159, 040, 027: nothing found.
+
 ## Team (session started 2026-12-05 03:30)
 - lead (me): coordination, submissions, LOG.md, NOTES.md.
 - `ref`: chip_share formula from site data; store size / max_vars / v2 CDCL (-M,-G) vs score sweep (C model).
