@@ -387,3 +387,9 @@ Order: (1) submit CDCL+SLS once verified; (2) store 56K (STORE_WORDS 53248) + VA
 - f7902b6 (XG + AMO) is board-verified by hw: 56/56, 0 wrong, the 4 AMO UNSATs answer in < 20 ms, compare.py all 70 MATCH.
   This is the submission-11 candidate; tag after 08:45 UTC (3 h interval). Expected 30 solved, PAR-2 ~235.
 - Next: hw XG area trim (only with a full re-verification). Final version frozen well before Dec 9 ~10:00 UTC.
+
+## LEAD 2026-12-08 10:15 UTC — site builds ONLY info.yaml sourcefiles
+- Entry 37 (f7902b6) was rejected at build: `No module named 'amo'`, because amo.py was missing from sourcefiles.
+- Re-entered as submission-12 = e6f790a (branch sub11-fix: same design + info.yaml fix) = entry 38. main's info.yaml was fixed in 72d22be.
+- GATE before every tag: elaborate Entry from an empty dir containing only the sourcefiles (/tmp/elab.py style).
+  When EO goes in, add eo.py to sourcefiles.
