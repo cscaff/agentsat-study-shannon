@@ -192,6 +192,24 @@ main hardware debugging tool.
   cycles). xg_check.py --eo A:B adds eofuzz; compare.py checks EO UNSATs vs eomodel.
   REMEMBER: every new .py the design imports must be listed in info.yaml sourcefiles (sub-11 was
   rejected for amo.py); check by elaborating Entry from a dir holding only the listed files.
+- FINAL (submission-14 = 117c1ae, design 02445ce): CDCL G1 + SLS-in-store + XG + AMO (Fix A+B) + EO.
+  HOW TO REPRODUCE THE CHECKS (hw):
+  1. pytest: `source ~/venv/bin/activate; python -m pytest -q -n 2 tests/` (~40 min; 345 pass).
+  2. Verilator: `tools/vsim/build.sh` (always rebuild after ANY design/amo.py/eo.py change; the
+     shared tree can change under you), then
+     `python tools/vsim/compare.py --cmodel <cdcl built from model/cdcl.c> -c 5000 /srv/instances/*.xz`
+     (CDCL counts vs C; XG/AMO/EO UNSATs vs xgref/amomodel/eomodel; expect 70 MATCH) and
+     `python tools/vsim/xg_check.py --seeds 0:500 --amo 0:4000 --eo 0:4000 --public`
+     (pre-phases vs golden + minisat on every fuzz UNSAT; expect 0 mismatches).
+  3. Sourcefiles gate: copy only info.yaml sourcefiles to an empty dir and run
+     `python -I -c "import sys; sys.path.insert(0,'<dir>'); from amaranth.hdl import Fragment; import design; Fragment.get(design.Entry(), None)"`.
+  4. PnR: `docker run --rm --network=none -v ~/entry:/work:ro -v <keep>:/tmp <IMG> mrg pnr /work/design.py
+     --sys-clk-mhz 62.5 --timing-target-mhz 62.5` (keep dir holds soc/gateware/report.json with the
+     critical paths; nextpnr seeds: rerun nextpnr-ecp5 on the kept json with --seed N).
+  5. Board: `BR_INSTANCES=... BR_LIMIT=200 BR_REPEAT=2 mrg run tools/board_run.py --solve-cycle-counter`,
+     then `mrg reset`. Compare cycle counts with the previous build (CDCL-won = old + pre-phase cycles,
+     SLS wins identical). Scrambled copies: BR_INSTANCES accepts paths (e.g. /tmp/scr/*.cnf).
+     "Board link failed (host 502)" is infrastructure: rerun with a shorter list.
 - Board: tools/board_run.py (BR_REPEAT=2 checks reproducibility; INFO column 8 = SLS answered).
   83e9934: 20/20 correct. 5db8dcc (SLS, 50 MHz): 20 instances x2, 0 wrong, repeats within 3 cycles
   (SoC counter stop delay), board cycles = Verilator cycles.
