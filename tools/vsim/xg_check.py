@@ -51,8 +51,9 @@ if a.public:
 for name, (n, cls, _) in cases.items():
     with open(os.path.join(tmp, name + ".cnf"), "w") as f:
         f.write(f"p cnf {n} {len(cls)}\n" + "".join(" ".join(map(str, c)) + " 0\n" for c in cls))
-script = " ; ".join(f"echo {nm} $(/w/obj/Vtop /c/{nm}.cnf 100000000000 1)" for nm in cases)
-out = subprocess.run(["docker", "run", "--rm", "-v", f"{D}:/w", "-v", f"{tmp}:/c", IMG, "sh", "-c", script],
+with open(os.path.join(tmp, "run.sh"), "w") as f:
+    f.write("".join(f"echo {nm} $(/w/obj/Vtop /c/{nm}.cnf 100000000000 1)\n" for nm in cases))
+out = subprocess.run(["docker", "run", "--rm", "-v", f"{D}:/w", "-v", f"{tmp}:/c", IMG, "sh", "/c/run.sh"],
                      capture_output=True, text=True).stdout
 bad = 0
 from collections import Counter

@@ -308,10 +308,12 @@ class Core(Elaboratable):
         if self.alt_depth is None:
             LIM = self.limit
         else:
-            LIM = Signal(18)
-            m.d.comb += LIM.eq(Mux(self.alt, self.alt_limit, self.limit))
-            D = Signal(18)
-            m.d.comb += D.eq(Mux(self.alt, self.alt_depth, self.depth))
+            # registered (alt is stable from the size writes until abort; the load starts
+            # many cycles later): keeps the header compare out of the store address paths
+            LIM = Signal(18, init=self.limit)
+            m.d.sync += LIM.eq(Mux(self.alt, self.alt_limit, self.limit))
+            D = Signal(18, init=self.depth)
+            m.d.sync += D.eq(Mux(self.alt, self.alt_depth, self.depth))
             for bk in self.banks.values():
                 m.d.comb += bk.ovr.eq(self.alt)
 
@@ -419,6 +421,17 @@ class Core(Elaboratable):
             xcyc = Signal(28); xact = Signal()
             hw = xh[4:]
             uteff = Signal(18)
+            xr = Signal(18)             # store read data latched (sd of the previous cycle):
+            m.d.sync += xr.eq(sd)       # every XG read-modify-write uses it (timing)
+            # XG store writes are posted one cycle (registered address/data): the store port B
+            # mux then sees one extra registered input instead of a dozen XG write sites
+            xwe, xwa, xwd = Signal(), Signal(18), Signal(18)
+            m.d.sync += xwe.eq(0)
+            with m.If(xwe):
+                st_write(xwa, xwd)
+
+            def xwrite(addr, data):
+                m.d.sync += [xwe.eq(1), xwa.eq(addr), xwd.eq(data)]
             m.d.comb += uteff.eq(Mux(ut > D - 1, D - 1, ut))
             with m.If(xact):
                 m.d.sync += xcyc.eq(xcyc + 1)
@@ -612,7 +625,7 @@ class Core(Elaboratable):
                                      alloc.eq(top + e17 + nv + 1 + xW), xa.eq(top)]
                         m.next = "XZ"
                 with m.State("XZ"):
-                    st_write(xa, 0)
+                    xwrite(xa, 0)
                     m.d.sync += xa.eq(xa + 1)
                     with m.If(xa + 1 == xWR):
                         m.d.sync += xu.eq(D - 1)
@@ -696,7 +709,7 @@ class Core(Elaboratable):
                     with m.Else():
                         next_entry()
                 with m.State("HI0"):
-                    st_write(ea + xj, Mux(xj == 0, Cat(sv[0], kk[:3]), Array(sv)[xj]))
+                    xwrite(ea + xj, Mux(xj == 0, Cat(sv[0], kk[:3]), Array(sv)[xj]))
                     m.d.sync += xj.eq(xj + 1)
                     with m.If(xj + 1 == kk):
                         m.next = "MK0"
@@ -704,20 +717,24 @@ class Core(Elaboratable):
                     m.d.comb += st_r.addr.eq(ea + 7 + Cat(xidx[4:6], par))
                     m.next = "MK1"
                 with m.State("MK1"):
+                    m.next = "MK2"
+                with m.State("MK2"):
                     bit = Signal(16)
                     m.d.comb += bit.eq(C(1, 16) << xidx[:4])
-                    with m.If((sd[:16] & bit) != 0):
+                    with m.If((xr[:16] & bit) != 0):
                         next_clause()
                     with m.Else():
-                        st_write(ea + 7 + Cat(xidx[4:6], par), sd[:16] | bit)
+                        xwrite(ea + 7 + Cat(xidx[4:6], par), xr[:16] | bit)
                         m.next = "CT0"
                 with m.State("CT0"):
                     m.d.comb += st_r.addr.eq(ea + 15 + par)
                     m.next = "CT1"
                 with m.State("CT1"):
+                    m.next = "CT2"
+                with m.State("CT2"):
                     cnt1 = Signal(8)
-                    m.d.comb += cnt1.eq(sd[:8] + 1)
-                    st_write(ea + 15 + par, cnt1)
+                    m.d.comb += cnt1.eq(xr[:8] + 1)
+                    xwrite(ea + 15 + par, cnt1)
                     with m.If(cnt1 == (C(1, 8) << (kk - 1)[:3])):
                         m.d.sync += retu.eq(0)
                         m.next = "ROW0"
@@ -728,11 +745,11 @@ class Core(Elaboratable):
                     m.d.sync += [xh.eq(topv), rw.eq(0), self.xg_rows.eq(self.xg_rows + 1)]
                     m.next = "RC0"
                 with m.State("RC0"):
-                    st_write(xWR + rw, 0)
+                    xwrite(xWR + rw, 0)
                     m.d.sync += rw.eq(rw + 1)
                     with m.If(rw == hw):
                         m.d.sync += xj.eq(0)
-                        m.next = "RS0"
+                        m.next = "RSW"
                     with m.Else():
                         xgo("RC0")
                 with m.State("RS0"):
@@ -743,12 +760,18 @@ class Core(Elaboratable):
                         m.d.comb += st_r.addr.eq(xWR + Array(sv)[xj][4:])
                         m.next = "RS1"
                 with m.State("RS1"):
+                    m.next = "RS2"
+                with m.State("RS2"):
                     vj = Array(sv)[xj]
-                    st_write(xWR + vj[4:], sd[:16] | (C(1, 16) << vj[:4]))
+                    xwrite(xWR + vj[4:], xr[:16] | (C(1, 16) << vj[:4]))
                     m.d.sync += xj.eq(xj + 1)
-                    m.next = "RS0"
+                    m.next = "RSW"
+                with m.State("RSW"):
+                    m.next = "RS0"          # posted write of RC0/RS2 lands (RS0 may read it)
                 with m.State("RR1"):
-                    st_write(xWR, sd[:16] | rhs)
+                    m.next = "RR2"
+                with m.State("RR2"):
+                    xwrite(xWR, xr[:16] | rhs)
                     m.next = "RED0"
                 with m.State("RED0"):
                     m.d.comb += st_r.addr.eq(xF + xh)
@@ -764,14 +787,16 @@ class Core(Elaboratable):
                     m.d.comb += st_r.addr.eq(xWR + rw)
                     m.next = "CP1"
                 with m.State("CP1"):
-                    st_write(alloc + rw, sd[:16])
+                    m.next = "CP2"
+                with m.State("CP2"):
+                    xwrite(alloc + rw, xr[:16])
                     m.d.sync += rw.eq(rw + 1)
                     with m.If(rw == hw):
                         m.next = "CPF"
                     with m.Else():
                         m.next = "CP0"
                 with m.State("CPF"):
-                    st_write(xF + xh, alloc)
+                    xwrite(xF + xh, alloc)
                     m.d.sync += alloc.eq(alloc + xW)
                     m.next = "ROWDONE"
                 with m.State("X0"):
@@ -782,9 +807,11 @@ class Core(Elaboratable):
                     m.d.comb += st_r.addr.eq(pa + rw)
                     m.next = "X2"
                 with m.State("X2"):
+                    m.next = "X3"
+                with m.State("X3"):
                     xx = Signal(16)
-                    m.d.comb += xx.eq(xt ^ sd[:16])
-                    st_write(xWR + rw, xx)
+                    m.d.comb += xx.eq(xt ^ xr[:16])
+                    xwrite(xWR + rw, xx)
                     msb = Signal(4)
                     for q_ in range(16):
                         with m.If(xx[q_]):
@@ -1549,8 +1576,9 @@ class Solver(Elaboratable):
             core.load_data.eq(self.load_data),
             core.model_addr.eq(self.model_addr),
             self.idle.eq(core.idle),
-            self.load_ready.eq(core.load_ready),
         ]
+        if self.sls is None or not self.shared:
+            m.d.comb += self.load_ready.eq(core.load_ready)
         if self.sls is None:
             m.d.comb += [
                 self.done.eq(core.done),
@@ -1574,13 +1602,16 @@ class Solver(Elaboratable):
         en = C(1, 1)
         if self.shared:
             sp = self.sls_params
-            alt = Signal()
-            m.d.comb += [
-                alt.eq((self.nvars != 0) & (self.nvars < (1 << sp.get("vbits", 9)))
-                       & (self.nclauses <= (1 << sp.get("ncbits", 11)))
-                       & (self.nlits <= (1 << sp.get("nlbits", 12)))),
-                core.alt.eq(alt),
-            ]
+            # alt is registered (and the core registers LIM/D from it), keeping the header
+            # compare out of the store address paths; the load waits until both stages have
+            # settled (`settled`, via load_ready)
+            alt_c, alt, alt2 = Signal(), Signal(), Signal()
+            m.d.comb += alt_c.eq((self.nvars != 0) & (self.nvars < (1 << sp.get("vbits", 9)))
+                                 & (self.nclauses <= (1 << sp.get("ncbits", 11)))
+                                 & (self.nlits <= (1 << sp.get("nlbits", 12))))
+            m.d.sync += [alt.eq(alt_c), alt2.eq(alt)]
+            m.d.comb += [core.alt.eq(alt),
+                         self.load_ready.eq(core.load_ready & (alt_c == alt) & (alt == alt2))]
             en = alt
             self._wire_shared(m, sls, core)
         m.d.comb += [

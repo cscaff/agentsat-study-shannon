@@ -25,6 +25,7 @@ int main(int argc, char **argv) {
     t->rst = 1; tick(); tick(); t->rst = 0;
     t->__SYM__abort = 1; tick(); tick(); tick(); t->__SYM__abort = 0; tick();
     t->nvars = nv; t->nclauses = cls.size(); long nl = 0; for (auto &c : cls) nl += c.size(); t->nlits = nl;
+    for (int i = 0; i < 4; i++) tick();   // size registers settle (SLS-in-store mode, load_ready)
     for (int w : words) { while (!t->load_ready) tick(); t->load_valid = 1; t->load_data = w; tick(); t->load_valid = 0; }
     tick(); tick();
     t->start = 1; tick(); t->start = 0; prof = getenv("PROFILE") != 0;
