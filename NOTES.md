@@ -180,6 +180,12 @@ main hardware debugging tool.
   Timing: all XG writes via one posted port, RMW uses latched read data; alt/LIM/D registered and the
   load waits for them (load_ready). Cost (synth): about +2.4K LUT4, +370 CCU2C, +440 FF.
   CDCL-won cycle counts = previous + XG cycles (CDCL starts after XG); SLS cycles unchanged.
+- AMO (f7902b6): ref's amo.py after XG (continue/disabled/cap) in Core states AMO0/AMO1, INFO 32,
+  debug core.amo_res (2 continue, 3 UNSAT; Vtop amo_res=). AMO's next address depends
+  combinationally on the word read (Fmax 44.8 wired directly), so it runs at 1/3 rate behind
+  registered address/write/read-data. Public AMO UNSAT 068/074/076/7aaf (4-19 ms). PnR 67.2,
+  board 68.25 MHz; board 28x2 clean. xg_check.py --amo A:B adds amofuzz cases; compare.py checks
+  AMO UNSATs vs amomodel.
 - Board: tools/board_run.py (BR_REPEAT=2 checks reproducibility; INFO column 8 = SLS answered).
   83e9934: 20/20 correct. 5db8dcc (SLS, 50 MHz): 20 instances x2, 0 wrong, repeats within 3 cycles
   (SoC counter stop delay), board cycles = Verilator cycles.
