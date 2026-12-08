@@ -10,6 +10,8 @@ AMO's ADJ matrix): rows = units (each) + EO rows only (XG's XOR table may be dis
 has 3990 binaries -> E = 4096 -> XG disabled). ENABLED iff ADJ + Gauss fit the scratch:
 (nvars+1)*S + (nvars+2)*W + nvars+1 <= ut + 1 - top, W = (nvars+16)>>4, S = pow2 >= W.
 xg_eo() (XG rows + EO rows together) is kept for reference.
+Polarity normalisation (docs/amo.md): signs are read as lit ^ FL[var] (consistent renaming, sound);
+FL adds nvars+1 scratch words.
 """
 from xgmodel import xg_enabled
 
@@ -88,8 +90,12 @@ def eo_stage(nvars, stored, units, D):
     S = 1
     while S < W:
         S <<= 1
-    if nvars < 1 or (nvars + 1) * S + (nvars + 2) * W + nvars + 1 > ut + 1 - top:
-        return False, 0, False
+    if nvars < 1 or (nvars + 1) * S + (nvars + 2) * W + nvars + 1 + (nvars + 1) > ut + 1 - top:
+        return False, 0, False                       # ... + FL (nvars+1 words)
+    from amomodel import flips
+    fl = flips(nvars, stored)                        # polarity normalisation (renaming)
+    stored = [[l ^ fl[l >> 1] for l in c] for c in stored]
+    units = [u ^ fl[u >> 1] for u in units]
     eo = eo_rows(stored)
     rows = [((u >> 1,), 1 - (u & 1)) for u in units] + eo
     piv = {}

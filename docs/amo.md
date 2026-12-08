@@ -11,10 +11,19 @@ sum over Q of (#true vars in q) = sum over classes of (#true members, with multi
 and it must be >= |Q|. So |Q| > #classes => UNSAT. (Disjointness of Q is not needed for soundness
 but is required by the greedy below; the H-adjacency test is only a heuristic.)
 
+## Polarity normalisation (2026-12-08, held-out set is scrambled)
+Before step 1, FL[v] = sign of v's LAST occurrence (store order, literal order) in a stored clause of
+length >= 3 (0 if none); every literal sign read afterwards (binaries in 2., positivity in 3., units in
+EO) uses lit ^ FL[var]. This is a consistent per-variable renaming x_v -> x_v ^ FL[v]: it maps models to
+models, so it preserves SAT/UNSAT and the counting argument applies to the renamed formula unchanged.
+It is the identity on the public instances AMO/EO answer; with random polarity flips it restores
+068/076/7aaf/106 20/20 scrambles, 074 16/20 (023 needs Fix B). FL lives in the scratch after CLS
+(nvars+1 words), so the enable rule gains + (nvars+1). EO (eo.py) does the same, FL after its pivots.
+
 ## Algorithm (after XG unless XG proved UNSAT; before INIT; CDCL state untouched). C model: cdcl -k 1
 Scratch = store words [top, ut] (same as XG). Wn = (nvars+16)>>4 sixteen-bit words, QMAX = 64.
 S = smallest power of two >= Wn (row stride). Layout from top: ADJ (nvars+1) x S | GID nvars+1 |
-QA QMAX | CLS QMAX x S. ENABLED iff nvars >= 1 and (nvars+1)*S + (nvars+1) + QMAX + QMAX*S <= ut + 1 - top. Otherwise skip (continue).
+QA QMAX | CLS QMAX x S. ENABLED iff nvars >= 1 and (nvars+1)*S + (nvars+1) + QMAX + QMAX*S + (nvars+1) [FL] <= ut + 1 - top. Otherwise skip (continue).
 1. Clear ADJ and GID.
 2. ADJ: for every stored clause of length 2 with both literals negative (-a v -b): set bit b of
    row a and bit a of row b.

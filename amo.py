@@ -1,6 +1,7 @@
 """AMO pre-phase: pigeonhole counting over the clause store (docs/amo.md). UNSAT-only.
 
-Exact RTL of tests/amomodel.py (enabled, |Q|, classes, unsat). Runs after load (and after XG),
+Exact RTL of tests/amomodel.py (enabled, |Q|, classes, unsat), incl. polarity normalisation
+(FL scratch region after CLS: nvars+1 words). Runs after load (and after XG),
 reads the post-load store layout and uses the free store words [top, ut] as scratch, which it
 re-initialises itself. Never reads and writes in the same cycle.
 
@@ -41,7 +42,7 @@ class AMO(Elaboratable):
         ut = Signal(18)
         Wn = Signal(8)
         sh = Signal(3)
-        A0, G0, QA0, K0, END = (Signal(19, name=n_) for n_ in ("A0", "G0", "QA0", "K0", "END"))
+        A0, G0, QA0, K0, FL0, END = (Signal(19, name=n_) for n_ in ("A0", "G0", "QA0", "K0", "FL0", "END"))
         p = Signal(18)
         c = Signal(18)
         L = Signal(12)
@@ -54,6 +55,8 @@ class AMO(Elaboratable):
         bits = Signal(16)
         mw = Signal(16)
         xneg = Signal()
+        yneg = Signal()
+        cneg = Signal()
         hit = Signal(QMAX)
         nq = self.q
         ncl = self.ncls
@@ -129,7 +132,10 @@ class AMO(Elaboratable):
                 m.d.sync += K0.eq(QA0 + QMAX)
                 m.next = "CFG4"
             with m.State("CFG4"):
-                m.d.sync += END.eq(K0 + (C(QMAX, 8) << sh))
+                m.d.sync += FL0.eq(K0 + (C(QMAX, 8) << sh))
+                m.next = "CFG4B"
+            with m.State("CFG4B"):
+                m.d.sync += END.eq(FL0 + nv + 1)
                 m.next = "CFG5"
             with m.State("CFG5"):
                 with m.If((nv == 0) | (END > ut + 1)):
@@ -139,13 +145,48 @@ class AMO(Elaboratable):
                     m.d.sync += [self.en.eq(1), p.eq(A0)]
                     m.next = "CLR"
 
-            # 1. clear ADJ and GID
+            # 1. clear ADJ and GID, then FL
             with m.State("CLR"):
                 write(p, 0)
                 m.d.sync += p.eq(p + 1)
                 with m.If(p + 1 == QA0):
+                    m.d.sync += p.eq(FL0)
+                    go("CLRF")
+            with m.State("CLRF"):
+                write(p, 0)
+                m.d.sync += p.eq(p + 1)
+                with m.If(p + 1 == END):
+                    m.d.sync += c.eq(0)
+                    go("F_H")
+
+            # 1b. polarity normalisation: FL[v] = sign of v's last occurrence in a clause of len >= 3
+            #     (store order); every literal sign read below is XORed with FL[var] (a consistent
+            #     renaming of variables: preserves SAT/UNSAT)
+            with m.State("F_H"):
+                read(c)
+                with m.If(c >= top):
                     m.d.sync += c.eq(0)
                     go("B_H")
+                with m.Else():
+                    go("F_H2")
+            with m.State("F_H2"):
+                m.d.sync += [L.eq(rd[:12]), k.eq(0)]
+                with m.If(rd[:12] < 3):
+                    m.d.sync += c.eq(c + rd[:12] + 3)
+                    go("F_H")
+                with m.Else():
+                    go("F_L")
+            with m.State("F_L"):
+                read(pos(k))
+                go("F_L2")
+            with m.State("F_L2"):
+                write(FL0 + rvar, rneg)
+                with m.If(k + 1 == L):
+                    m.d.sync += c.eq(c + L + 3)
+                    go("F_H")
+                with m.Else():
+                    m.d.sync += k.eq(k + 1)
+                    go("F_L")
 
             # 2. ADJ from all-negative binary clauses
             with m.State("B_H"):
@@ -163,13 +204,21 @@ class AMO(Elaboratable):
                     m.d.sync += c.eq(c + rd[:12] + 3)
                     go("B_H")
             with m.State("B_A"):
-                read(c + 4)
+                read(FL0 + rvar)
                 m.d.sync += [x.eq(rvar), xneg.eq(rneg)]
+                go("B_AF")
+            with m.State("B_AF"):
+                read(c + 4)
+                m.d.sync += xneg.eq(xneg ^ rd[0])
+                go("B_B0")
+            with m.State("B_B0"):
+                read(FL0 + rvar)
+                m.d.sync += [y.eq(rvar), yneg.eq(rneg)]
                 go("B_B")
             with m.State("B_B"):
-                with m.If(xneg & rneg):
-                    m.d.sync += [y.eq(rvar), ra.eq(A0 + (x << sh) + rvar[4:])]
-                    read(A0 + (x << sh) + rvar[4:])
+                with m.If(xneg & (yneg ^ rd[0])):
+                    m.d.sync += ra.eq(A0 + (x << sh) + y[4:])
+                    read(A0 + (x << sh) + y[4:])
                     go("B_W1")
                 with m.Else():
                     m.d.sync += c.eq(c + 5)
@@ -204,8 +253,12 @@ class AMO(Elaboratable):
                 read(pos(k))
                 go("C_L2")
             with m.State("C_L2"):
-                read(G0 + rvar)
-                with m.If(rneg):
+                read(FL0 + rvar)
+                m.d.sync += [v.eq(rvar), cneg.eq(rneg)]
+                go("C_LF")
+            with m.State("C_LF"):
+                read(G0 + v)
+                with m.If(cneg ^ rd[0]):
                     m.d.sync += c.eq(c + L + 3)
                     go("C_H")
                 with m.Else():

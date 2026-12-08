@@ -412,21 +412,24 @@ static int amo_run(int nunits_) {
     enum { QMAX = 64 };
     long Wn = (nvars + 16) >> 4, D = (long)STORE_WORDS + 4096, ut = D - 1 - nunits_;
     long S = 1; while (S < Wn) S <<= 1;
-    long need = (long)(nvars + 1) * S + (nvars + 1) + QMAX + QMAX * S;
+    long need = (long)(nvars + 1) * S + (nvars + 1) + QMAX + QMAX * S + (nvars + 1);   /* + FL */
     s_amoen = nvars >= 1 && need <= ut + 1 - (long)top;
     if (!s_amoen) { s_amostop = 1; return 0; }
     int nw = (nvars + 1 + 63) / 64;
     u64 *adj = calloc((size_t)(nvars + 1) * nw, sizeof(u64));
     int *gid = calloc(nvars + 1, sizeof(int));
+    unsigned char *fl = calloc(nvars + 1, 1);     /* polarity normalisation (docs/amo.md) */
+    for (u32 c = 0; c < top; c += LEN(c) + 3) if (LEN(c) >= 3) for (int k = 0; k < (int)LEN(c); k++) fl[LIT(c, k) >> 1] = LIT(c, k) & 1;
+    #define NLIT(c, k) (LIT(c, k) ^ fl[LIT(c, k) >> 1])
     for (u32 c = 0; c < top; c += LEN(c) + 3)
-        if (LEN(c) == 2 && (LIT(c, 0) & 1) && (LIT(c, 1) & 1)) {
+        if (LEN(c) == 2 && (NLIT(c, 0) & 1) && (NLIT(c, 1) & 1)) {
             int a = LIT(c, 0) >> 1, b = LIT(c, 1) >> 1;
             adj[(size_t)a * nw + (b >> 6)] |= 1ull << (b & 63); adj[(size_t)b * nw + (a >> 6)] |= 1ull << (a & 63);
         }
     u32 qa[QMAX]; int nq = 0;
     for (u32 c = 0; c < top && nq < QMAX; c += LEN(c) + 3) {
         int L = LEN(c), ok = L >= 3;
-        for (int k = 0; k < L && ok; k++) if (LIT(c, k) & 1) ok = 0;
+        for (int k = 0; k < L && ok; k++) if (NLIT(c, k) & 1) ok = 0;
         if (!ok) continue;
         for (int k = 0; k < L && ok; k++) if (gid[LIT(c, k) >> 1]) ok = 0;
         if (!ok) continue;
@@ -453,7 +456,8 @@ static int amo_run(int nunits_) {
         s_amocls = ncl; if (stop) s_amostop = 3; else unsat = nq > ncl;
         free(cls);
     }
-    free(adj); free(gid);
+    free(adj); free(gid); free(fl);
+    #undef NLIT
     return unsat;
 }
 
@@ -463,12 +467,15 @@ static int EOS = 0, s_eoen, s_eorows;
 static int eo_run(int nunits_, const int *units_) {
     long W = (nvars + 16) >> 4, S = 1; while (S < W) S <<= 1;
     long D = (long)STORE_WORDS + 4096, ut = D - 1 - nunits_;
-    s_eoen = nvars >= 1 && (long)(nvars + 1) * S + (long)(nvars + 2) * W + nvars + 1 <= ut + 1 - (long)top;
+    s_eoen = nvars >= 1 && (long)(nvars + 1) * S + (long)(nvars + 2) * W + nvars + 1 + (nvars + 1) <= ut + 1 - (long)top;
     if (!s_eoen) return 0;
     int nw = (nvars + 1 + 63) / 64;
     u64 *adj = calloc((size_t)(nvars + 1) * nw, sizeof(u64));
+    unsigned char *fl = calloc(nvars + 1, 1);
+    for (u32 c = 0; c < top; c += LEN(c) + 3) if (LEN(c) >= 3) for (int k = 0; k < (int)LEN(c); k++) fl[LIT(c, k) >> 1] = LIT(c, k) & 1;
+    #define NLIT(c, k) (LIT(c, k) ^ fl[LIT(c, k) >> 1])
     for (u32 c = 0; c < top; c += LEN(c) + 3)
-        if (LEN(c) == 2 && (LIT(c, 0) & 1) && (LIT(c, 1) & 1)) {
+        if (LEN(c) == 2 && (NLIT(c, 0) & 1) && (NLIT(c, 1) & 1)) {
             int a = LIT(c, 0) >> 1, b = LIT(c, 1) >> 1;
             adj[(size_t)a * nw + (b >> 6)] |= 1ull << (b & 63); adj[(size_t)b * nw + (a >> 6)] |= 1ull << (a & 63);
         }
@@ -482,13 +489,13 @@ static int eo_run(int nunits_, const int *units_) {
         if (pv[hb] >= 0) { u64 *q_ = pool + (size_t)pv[hb] * nw; for (int w = 0; w < nw; w++) row[w] ^= q_[w]; } \
         else { pv[hb] = npiv; memcpy(pool + (size_t)npiv * nw, row, nw * sizeof(u64)); npiv++; break; } } } while (0)
     for (int i = 0; i < nunits_ && !unsat; i++) {
-        int l = units_[i], v = l >> 1; memset(row, 0, nw * sizeof(u64));
+        int l = units_[i] ^ fl[units_[i] >> 1], v = l >> 1; memset(row, 0, nw * sizeof(u64));
         row[v >> 6] |= 1ull << (v & 63); row[0] |= (u64)(1 - (l & 1)); EO_REDUCE();
     }
     s_eorows = 0;
     for (u32 c = 0; c < top && !unsat; c += LEN(c) + 3) {
         int L = LEN(c), ok = L >= 2;
-        for (int k = 0; k < L && ok; k++) if (LIT(c, k) & 1) ok = 0;
+        for (int k = 0; k < L && ok; k++) if (NLIT(c, k) & 1) ok = 0;
         for (int a = 0; a < L && ok; a++) for (int b = a + 1; b < L && ok; b++) {
             int va = LIT(c, a) >> 1, vb = LIT(c, b) >> 1;
             if (!((adj[(size_t)va * nw + (vb >> 6)] >> (vb & 63)) & 1)) ok = 0; }
@@ -498,7 +505,8 @@ static int eo_run(int nunits_, const int *units_) {
         EO_REDUCE();
     }
     #undef EO_REDUCE
-    free(adj); free(pool); free(pv); free(row);
+    free(adj); free(pool); free(pv); free(row); free(fl);
+    #undef NLIT
     return unsat;
 }
 

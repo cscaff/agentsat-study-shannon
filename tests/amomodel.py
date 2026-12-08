@@ -24,7 +24,23 @@ def amo_need(nvars, top):
     S = 1
     while S < Wn:
         S <<= 1
-    return (nvars + 1) * S + (nvars + 1) + QMAX + QMAX * S
+    return (nvars + 1) * S + (nvars + 1) + QMAX + QMAX * S + (nvars + 1)   # ... + FL
+
+
+def flips(nvars, stored):
+    """FL[v] = sign of v's last occurrence (store order, literal order) in a clause of len >= 3."""
+    fl = [0] * (nvars + 1)
+    for c in stored:
+        if len(c) >= 3:
+            for l in c:
+                fl[l >> 1] = l & 1
+    return fl
+
+
+def normalise(nvars, stored):
+    """Polarity normalisation: lit ^ FL[var] (a consistent per-variable renaming: SAT/UNSAT kept)."""
+    fl = flips(nvars, stored)
+    return [[l ^ fl[l >> 1] for l in c] for c in stored]
 
 
 def amo(nvars, stored, units, D):
@@ -35,6 +51,7 @@ def amo(nvars, stored, units, D):
         R.stop = "disabled"
         return R
     R.enabled = True
+    stored = normalise(nvars, stored)
     # B: adjacency of all-negative binary clauses
     adj = [set() for _ in range(nvars + 1)]
     for c in stored:

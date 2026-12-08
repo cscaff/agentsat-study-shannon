@@ -61,6 +61,10 @@ def gen(seed):
     perm = list(range(1, n + 1))
     r.shuffle(perm)
     cls = [[perm[abs(x) - 1] * (1 if x > 0 else -1) for x in c] for c in cls]
+    if r.random() < 0.5:                          # scrambler-style polarity flips
+        fl = [r.random() < 0.5 for _ in range(n + 1)]
+        cls = [[-x if fl[abs(x)] else x for x in c] for c in cls]
+        kind += '+flip'
     return n, cls, kind
 
 
