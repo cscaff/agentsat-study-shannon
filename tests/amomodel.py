@@ -67,10 +67,12 @@ def amo(nvars, stored, units, D):
     if len(Q) < 2:
         R.stop = "small"
         return R
-    # D: greedy clique cover of vars(Q), clause order then literal order
+    # D: greedy clique cover of vars(Q) in ROUND-ROBIN order: literal position k = 0, 1, ...
+    # (k < max clause length in Q), for each Q clause in Q order with len > k
     classes = []
-    for vs in Q:
-        for v in vs:
+    order = [vs[k] for k in range(max(len(x) for x in Q)) for vs in Q if k < len(vs)]
+    for v in order:
+        if True:
             for cl in classes:
                 if cl <= adj[v]:
                     cl.add(v)

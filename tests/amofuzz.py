@@ -12,7 +12,7 @@ def gen(seed):
     V, C = r.randint(2, 9), r.randint(1, 6)
     n = V * C + r.randint(0, 6)
     var = lambda v, c: v * C + c + 1
-    cls, kind = [], r.choice(['colour', 'colour', 'miss_pair', 'share_var', 'neg_lit', 'php', 'joker', 'joker'])
+    cls, kind = [], r.choice(['colour', 'colour', 'miss_pair', 'share_var', 'neg_lit', 'php', 'joker', 'joker', 'kclique', 'kclique'])
     p = r.choice([1.0, 1.0, 0.9, 0.7])
     for v in range(V):
         cls.append([var(v, c) for c in range(C)])
@@ -21,7 +21,24 @@ def gen(seed):
             if r.random() < p:
                 for c in range(C):
                     cls.append([-var(u, c), -var(v, c)])
-    if kind == 'miss_pair':           # drop one binary (clique missing one pair)
+    if kind == 'kclique':             # k-clique encoding (023 family): positions x vertices
+        K, M = r.randint(2, 6), r.randint(2, 9)
+        n = K * M + r.randint(0, 3)
+        var = lambda i, u: i * M + u + 1
+        nonedge = {(a, b) for a in range(M) for b in range(a + 1, M) if r.random() < 0.3}
+        cls = [[var(i, u) for u in range(M)] for i in range(K)]
+        for i in range(K):
+            for u in range(M):
+                for u2 in range(u + 1, M):
+                    if r.random() < 0.9:
+                        cls.append([-var(i, u), -var(i, u2)])
+        for i in range(K):
+            for j in range(i + 1, K):
+                for u in range(M):
+                    for u2 in range(M):
+                        if u == u2 or (min(u, u2), max(u, u2)) in nonedge:
+                            cls.append([-var(i, u), -var(j, u2)])
+    elif kind == 'miss_pair':           # drop one binary (clique missing one pair)
         bins = [i for i, c in enumerate(cls) if len(c) == 2]
         if bins:
             cls.pop(r.choice(bins))

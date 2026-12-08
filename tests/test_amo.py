@@ -62,4 +62,4 @@ def test_public():
         b = kv(subprocess.run([CDCL, '-k', '1'] + S, capture_output=True, text=True).stdout)
         if not (b['res'] == 'UNSAT' and b['info'] == '32'):
             assert [a[k] for k in ('res', 'conflicts', 'decisions')] == [b[k] for k in ('res', 'conflicts', 'decisions')], p
-    assert un == ['MRB0-068', 'MRB0-074', 'MRB0-076', 'MRB1-7aaf3275cbe2']
+    assert un == ['MRB0-023', 'MRB0-068', 'MRB0-074', 'MRB0-076', 'MRB1-7aaf3275cbe2']

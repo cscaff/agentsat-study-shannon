@@ -441,8 +441,10 @@ static int amo_run(int nunits_) {
     if (nq < 2) s_amostop = 2;
     else {
         u64 *cls = calloc((size_t)QMAX * nw, sizeof(u64)); int ncl = 0, stop = 0;
-        for (int i = 0; i < nq && !stop; i++) { u32 c = qa[i];
-            for (int k = 0; k < (int)LEN(c) && !stop; k++) { int v = LIT(c, k) >> 1, j;
+        int lmax = 0; for (int i = 0; i < nq; i++) if ((int)LEN(qa[i]) > lmax) lmax = LEN(qa[i]);
+        for (int k = 0; k < lmax && !stop; k++)          /* round-robin order (docs/amo.md) */
+          for (int i = 0; i < nq && !stop; i++) { u32 c = qa[i];
+            if (k < (int)LEN(c)) { int v = LIT(c, k) >> 1, j;
                 for (j = 0; j < ncl; j++) { int sub = 1; for (int w = 0; w < nw; w++) if (cls[(size_t)j * nw + w] & ~adj[(size_t)v * nw + w]) { sub = 0; break; } if (sub) break; }
                 if (j < ncl) cls[(size_t)j * nw + (v >> 6)] |= 1ull << (v & 63);
                 else if (ncl + 1 >= nq) { ncl++; stop = 1; }

@@ -22,8 +22,9 @@ QA QMAX | CLS QMAX x S. ENABLED iff nvars >= 1 and (nvars+1)*S + (nvars+1) + QMA
    while |Q| < QMAX: reject if any var has GID != 0; hit = OR over its vars v, over set bits b of
    ADJ[v] with GID[b] != 0, of 1 << (GID[b]-1); accept iff hit == (1<<|Q|)-1 (adjacent to every
    Q clause): QA[|Q|] = c, GID[v] = |Q|+1 for its vars, |Q| += 1.
-4. If |Q| < 2: continue. Cover: for q in QA order, for its literals in position order (pos 0 at
-   c+2, pos 1 at c+4, pos k>=2 at c+3+k): v joins the first class (creation order) whose member
+4. If |Q| < 2: continue. Cover, ROUND-ROBIN order (2026-12-08, adds MRB0-023): for literal position
+   k = 0 .. Lmax-1 (Lmax = longest Q clause), for q in QA order with len(q) > k, v = literal k of q
+   (pos 0 at c+2, pos 1 at c+4, pos k>=2 at c+3+k): v joins the first class (creation order) whose member
    set M satisfies M subset ADJ[v] (word-wise CLS[c][w] & ~ADJ[v][w] == 0); else, if #classes+1
    >= |Q|: stop, continue; else open a new class {v}.
 5. Done without stopping: |Q| > #classes -> UNSAT (result 2, INFO_AMO = 32).
