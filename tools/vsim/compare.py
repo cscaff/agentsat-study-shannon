@@ -29,6 +29,27 @@ bad = 0
 for line in out.splitlines():
     n, *kv = line.split()
     h = dict(x.split("=") for x in kv)
+    if h.get("xg_res") == "3":
+        # XG pre-phase proved UNSAT: must agree with tests/xgref.py (CDCL never ran)
+        sys.path.insert(0, os.path.join(ROOT, "tests"))
+        from xgref import xg
+        nv_, cls_, cur_ = 0, [], []
+        for ln in open(os.path.join(tmp, n + ".cnf")):
+            if ln.startswith("p"):
+                nv_ = int(ln.split()[2])
+            elif ln[:1] not in "c%":
+                for t_ in ln.split():
+                    x_ = int(t_)
+                    if x_ == 0:
+                        cls_.append(cur_); cur_ = []
+                    else:
+                        cur_.append(x_)
+        exp = xg(nv_, cls_)
+        same = h["res"] == "UNSAT" and exp == ("unsat", int(h["xg_rows"]))
+        bad += not same
+        print(f"{n:22s} XG-UNSAT cycles={h['cycles']:>12s} rows={h['xg_rows']} "
+              + ("MATCH" if same else f"MISMATCH hw={h} ref={exp}"), flush=True)
+        continue
     if h.get("sls") == "1":
         # SLS answered: same flip count as the C model's SLS alone (-X 1), valid model
         fl = int(h["flips"])
