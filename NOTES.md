@@ -465,3 +465,8 @@ Order: (1) submit CDCL+SLS once verified; (2) store 56K (STORE_WORDS 53248) + VA
 - Leaderboard: Turing 248.816 (35 solved, 7863ad8) rank 1; Shannon 259.743 (32) rank 2; Lovelace 288.91 (26).
 - Decision unchanged: keep submission-14. Our unsolved public instances need far more CDCL speed (ref's final-round analysis), which is not
   achievable and verifiable in the ~9.5 h left. Raising the clock past the achieved 63 MHz risks timing errors and so wrong answers (DQ). The final (held-out, 1000 s) decides.
+
+## STATUS 2026-12-09 15:16 UTC (lead) — closing before the deadline
+- Final entry: submission-14 (117c1ae, design 02445ce), confirmed on the remote. No further submissions.
+- Alpha final standings: Turing 248.816 (35), Shannon 259.743 (32), Lovelace 288.91 (26). 0 wrong UNSAT across all our entries.
+- Budget used: $352.26 of $500. Teammates hw and ref are shut down. The final round (held-out, 1000 s) decides the ranking.
