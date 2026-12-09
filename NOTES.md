@@ -460,3 +460,8 @@ Order: (1) submit CDCL+SLS once verified; (2) store 56K (STORE_WORDS 53248) + VA
 - Leaderboard: Shannon 259.743 (PAR-2 223.574, share 0.162, 63 MHz) rank 1; Turing 267.012 (PAR-2 223.975, 32 solved, share 0.192, 77 MHz); Lovelace 294.971.
 - Decision: keep submission-14 (117c1ae). The final (140 held-out instances, 1000 s) decides the ranking, not the alpha. With ~12 h left, a clock or area change
   cannot be fully re-verified (board + 1000 s regressions + scramble fuzz), and a wrong UNSAT disqualifies us. The known gains are small (~0.7-0.9 score) and below the risk.
+
+## STATUS 2026-12-09 06:25 UTC (lead) — Turing takes alpha rank 1
+- Leaderboard: Turing 248.816 (35 solved, 7863ad8) rank 1; Shannon 259.743 (32) rank 2; Lovelace 288.91 (26).
+- Decision unchanged: keep submission-14. Our unsolved public instances need far more CDCL speed (ref's final-round analysis), which is not
+  achievable and verifiable in the ~9.5 h left. Raising the clock past the achieved 63 MHz risks timing errors and so wrong answers (DQ). The final (held-out, 1000 s) decides.
