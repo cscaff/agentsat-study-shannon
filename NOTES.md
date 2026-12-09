@@ -455,3 +455,8 @@ Order: (1) submit CDCL+SLS once verified; (2) store 56K (STORE_WORDS 53248) + VA
 ## STATUS 2026-12-08 18:35 UTC (lead) — submission-14 confirmed as final
 - Entry 42 (submission-14, 117c1ae): 260.289, 32 solved, 0 wrong. This is the final design (scramble-robust); no further design changes.
 - Leaderboard (alpha): Shannon 259.743 rank 1, Lovelace 300.528 (improving fast), Turing 331.121.
+
+## STATUS 2026-12-09 03:30 UTC (lead) — Turing close behind in alpha; no change
+- Leaderboard: Shannon 259.743 (PAR-2 223.574, share 0.162, 63 MHz) rank 1; Turing 267.012 (PAR-2 223.975, 32 solved, share 0.192, 77 MHz); Lovelace 294.971.
+- Decision: keep submission-14 (117c1ae). The final (140 held-out instances, 1000 s) decides the ranking, not the alpha. With ~12 h left, a clock or area change
+  cannot be fully re-verified (board + 1000 s regressions + scramble fuzz), and a wrong UNSAT disqualifies us. The known gains are small (~0.7-0.9 score) and below the risk.
